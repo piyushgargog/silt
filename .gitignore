@@ -1,0 +1,11 @@
+/siltpm.exe
+/siltpm
+/siltpmd.exe
+/siltpmd
+/dist/
+*.db
+*.db-shm
+*.db-wal
+*.test
+coverage.out
+.env

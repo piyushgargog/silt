@@ -1,0 +1,312 @@
+package siltpm
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	_ "modernc.org/sqlite"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type App struct {
+	token              string
+	db                 *sql.DB
+	home, cwd, project string
+	machine            bool
+}
+type problem struct {
+	Code    int
+	Message string
+}
+
+func (e problem) Error() string { return e.Message }
+func fail(code int, format string, args ...any) error {
+	return problem{code, fmt.Sprintf(format, args...)}
+}
+func homeDir() (string, error) {
+	if d := os.Getenv("SILTPM_HOME"); d != "" {
+		return filepath.Abs(d)
+	}
+	if d := os.Getenv("LOCALAPPDATA"); d != "" {
+		return filepath.Join(d, "Silt"), nil
+	}
+	d, e := os.UserConfigDir()
+	return filepath.Join(d, "siltpm"), e
+}
+func (a *App) open() error {
+	var e error
+	a.home, e = homeDir()
+	if e != nil {
+		return e
+	}
+	a.cwd, e = os.Getwd()
+	if e != nil {
+		return e
+	}
+	if e = os.MkdirAll(a.home, 0700); e != nil {
+		return e
+	}
+	a.db, e = sql.Open("sqlite", filepath.Join(a.home, "siltpm.db"))
+	if e != nil {
+		return e
+	}
+	a.db.SetMaxOpenConns(1)
+	var v int
+	if e = a.db.QueryRow("PRAGMA user_version").Scan(&v); e != nil {
+		return e
+	}
+	if v > 1 {
+		return fmt.Errorf("newer database schema %d", v)
+	}
+	_, e = a.db.Exec(`PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT COLLATE NOCASE UNIQUE NOT NULL,root TEXT COLLATE NOCASE,rev INTEGER NOT NULL,body TEXT NOT NULL);
+ CREATE UNIQUE INDEX IF NOT EXISTS project_folder ON projects(root) WHERE root<>'';
+ CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,project TEXT REFERENCES projects(id),at TEXT,summary TEXT);
+ CREATE INDEX IF NOT EXISTS history ON events(project,seq);
+ CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,project TEXT REFERENCES projects(id),task TEXT,body TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS outbox(op_id TEXT PRIMARY KEY,project TEXT NOT NULL,base_rev INTEGER NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,created TEXT NOT NULL);
+ PRAGMA user_version=1;`)
+	return e
+}
+func (a *App) projects() ([]*Project, error) {
+	rows, e := a.db.Query("SELECT body FROM projects ORDER BY name")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	ps := []*Project{}
+	for rows.Next() {
+		var b []byte
+		var p Project
+		if e = rows.Scan(&b); e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal(b, &p); e != nil {
+			return nil, e
+		}
+		ps = append(ps, &p)
+	}
+	return ps, rows.Err()
+}
+func (a *App) resolve() (*Project, error) {
+	ps, e := a.projects()
+	if e != nil {
+		return nil, e
+	}
+	for _, p := range ps {
+		if strings.EqualFold(p.Name, a.project) || p.ID == a.project {
+			return p, nil
+		}
+	}
+	if a.project != "" {
+		return nil, fail(3, "project %q not found", a.project)
+	}
+	for dir := a.cwd; ; dir = filepath.Dir(dir) {
+		for _, p := range ps {
+			if p.Root != "" && samePath(p.Root, dir) {
+				return p, nil
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".siltpm", "project.json")); err == nil {
+			return nil, fail(3, "unlinked .siltpm snapshot: use siltpm link --project NAME or select a project explicitly")
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	return nil, fail(3, "run siltpm init or pass --project NAME")
+}
+func samePath(a, b string) bool { rel, e := filepath.Rel(a, b); return e == nil && rel == "." }
+func (a *App) save(p *Project, summary string, r *Run) error {
+	return a.saveBatch(p, summary, []*Run{r})
+}
+func (a *App) saveBatch(p *Project, summary string, runs []*Run) error {
+	if e := p.validate(); e != nil {
+		return e
+	}
+	p.rollup()
+	for _, task := range p.Tasks {
+		if task.State == "done" && p.blocked(task) != "" {
+			return fail(4, "change would block completed task %s, reopen it first", task.ID)
+		}
+	}
+	old := p.Revision
+	p.Revision++
+	p.Updated = time.Now()
+	data, e := json.Marshal(p)
+	if e != nil {
+		return e
+	}
+	tx, e := a.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if old == 0 {
+		_, e = tx.Exec("INSERT INTO projects VALUES(?,?,?,?,?)", p.ID, p.Name, p.Root, p.Revision, string(data))
+	} else {
+		var res sql.Result
+		res, e = tx.Exec("UPDATE projects SET name=?,root=?,rev=?,body=? WHERE id=? AND rev=?", p.Name, p.Root, p.Revision, string(data), p.ID, old)
+		if e == nil {
+			if n, _ := res.RowsAffected(); n != 1 {
+				return fail(4, "project changed, reload with siltpm status")
+			}
+		}
+	}
+	if e != nil {
+		return e
+	}
+	for _, r := range runs {
+		if r == nil {
+			continue
+		}
+		b, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if _, e = tx.Exec("INSERT INTO runs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE project=excluded.project", r.ID, p.ID, r.Task, string(b)); e != nil {
+			return e
+		}
+	}
+	if _, e = tx.Exec("INSERT INTO events(project,at,summary) VALUES(?,?,?)", p.ID, p.Updated.Format(time.RFC3339), summary); e != nil {
+		return e
+	}
+	// Hold the revision lock through promotion. A stale approval must not
+	// touch the user's file. Reapplying identical bytes is safe after a crash.
+	if len(runs) == 1 && runs[0] != nil && runs[0].State == "approved" {
+		r := runs[0]
+		if e = apply(p, r); e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (a *App) history(p *Project) ([]string, error) {
+	rows, e := a.db.Query("SELECT at,summary FROM events WHERE project=? ORDER BY seq DESC LIMIT 100", p.ID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var at, s string
+		if e = rows.Scan(&at, &s); e != nil {
+			return nil, e
+		}
+		out = append(out, at+"  "+s)
+	}
+	return out, rows.Err()
+}
+func exclusive(path string, body []byte) error {
+	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return e
+	}
+	_, e = f.Write(body)
+	if e == nil {
+		e = f.Sync()
+	}
+	closeErr := f.Close()
+	if e != nil {
+		os.Remove(path)
+		return e
+	}
+	return closeErr
+}
+func (a *App) link(p *Project) error {
+	dir := filepath.Join(a.cwd, ".siltpm")
+	if e := os.Mkdir(dir, 0700); e != nil && !os.IsExist(e) {
+		return e
+	}
+	info, e := os.Lstat(dir)
+	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("unsafe .siltpm directory")
+	}
+	path := filepath.Join(dir, "project.json")
+	manifest := struct {
+		Schema   int
+		ID, Name string
+	}{1, p.ID, p.Name}
+	data, _ := json.MarshalIndent(manifest, "", "  ")
+	existing, e := os.ReadFile(path)
+	created := false
+	if errors.Is(e, os.ErrNotExist) {
+		if e = exclusive(path, data); e != nil {
+			return e
+		}
+		created = true
+	} else if e != nil {
+		return e
+	} else {
+		manifest.ID, manifest.Schema = "", 0
+		if json.Unmarshal(existing, &manifest) != nil || manifest.ID != p.ID || manifest.Schema != 1 {
+			return fmt.Errorf("folder belongs to another project")
+		}
+	}
+	p.Root = a.cwd
+	if e = a.save(p, "Linked "+p.Name, nil); e != nil && created {
+		os.Remove(path)
+	}
+	return e
+}
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+// VACUUM INTO creates a consistent snapshot including committed WAL pages.
+func (a *App) backup(path string) error {
+	full, e := filepath.Abs(path)
+	if e != nil {
+		return e
+	}
+	if _, e = os.Lstat(full); !os.IsNotExist(e) {
+		return fmt.Errorf("choose a new backup path")
+	}
+	if _, e = a.db.Exec("VACUUM INTO " + quote(full)); e != nil {
+		return e
+	}
+	return os.Chmod(full, 0600)
+}
+func (a *App) restore(path string) error {
+	full, e := filepath.Abs(path)
+	if e != nil {
+		return e
+	}
+	if f, e := os.Stat(full); e != nil || !f.Mode().IsRegular() {
+		return fmt.Errorf("backup file required")
+	}
+	if samePath(full, filepath.Join(a.home, "siltpm.db")) {
+		return fmt.Errorf("select a separate backup")
+	}
+	if _, e = a.db.Exec("ATTACH DATABASE " + quote(full) + " AS snapshot"); e != nil {
+		return e
+	}
+	defer a.db.Exec("DETACH DATABASE snapshot")
+	var result string
+	var v int
+	if e = a.db.QueryRow("PRAGMA snapshot.integrity_check").Scan(&result); e != nil || result != "ok" {
+		return fmt.Errorf("invalid backup")
+	}
+	if e = a.db.QueryRow("PRAGMA snapshot.user_version").Scan(&v); e != nil || v != 1 {
+		return fmt.Errorf("unsupported backup")
+	}
+	var bad int
+	if e = a.db.QueryRow("SELECT count(*) FROM snapshot.projects WHERE NOT json_valid(body)").Scan(&bad); e != nil || bad > 0 {
+		return fmt.Errorf("invalid projects")
+	}
+	tx, e := a.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	_, e = tx.Exec(`DELETE FROM runs; DELETE FROM events; DELETE FROM projects;
+ INSERT INTO projects SELECT * FROM snapshot.projects;
+ INSERT INTO events SELECT * FROM snapshot.events;
+ INSERT INTO runs SELECT * FROM snapshot.runs;`)
+	if e != nil {
+		return e
+	}
+	return tx.Commit()
+}
