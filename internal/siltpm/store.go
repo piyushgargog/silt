@@ -69,6 +69,8 @@ func (a *App) open() error {
  CREATE INDEX IF NOT EXISTS history ON events(project,seq);
  CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY,project TEXT REFERENCES projects(id),task TEXT,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS outbox(op_id TEXT PRIMARY KEY,project TEXT NOT NULL,base_rev INTEGER NOT NULL,body TEXT NOT NULL,state TEXT NOT NULL,created TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS revisions(project TEXT NOT NULL,rev INTEGER NOT NULL,at TEXT NOT NULL,summary TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(project,rev));
+ CREATE TABLE IF NOT EXISTS templates(name TEXT PRIMARY KEY,body TEXT NOT NULL,updated TEXT NOT NULL);
  PRAGMA user_version=1;`)
 	return e
 }
@@ -173,6 +175,9 @@ func (a *App) saveBatch(p *Project, summary string, runs []*Run) error {
 		}
 	}
 	if _, e = tx.Exec("INSERT INTO events(project,at,summary) VALUES(?,?,?)", p.ID, p.Updated.Format(time.RFC3339), summary); e != nil {
+		return e
+	}
+	if _, e = tx.Exec("INSERT OR REPLACE INTO revisions(project,rev,at,summary,body) VALUES(?,?,?,?,?)", p.ID, p.Revision, p.Updated.Format(time.RFC3339), summary, string(data)); e != nil {
 		return e
 	}
 	// Hold the revision lock through promotion. A stale approval must not
@@ -301,12 +306,21 @@ func (a *App) restore(path string) error {
 		return e
 	}
 	defer tx.Rollback()
-	_, e = tx.Exec(`DELETE FROM runs; DELETE FROM events; DELETE FROM projects;
+	_, e = tx.Exec(`DELETE FROM runs; DELETE FROM events; DELETE FROM revisions; DELETE FROM projects;
  INSERT INTO projects SELECT * FROM snapshot.projects;
  INSERT INTO events SELECT * FROM snapshot.events;
  INSERT INTO runs SELECT * FROM snapshot.runs;`)
 	if e != nil {
 		return e
+	}
+	// Restore optional tables when present (keeps compatibility with older backups).
+	for _, tbl := range []string{"revisions", "templates", "outbox"} {
+		var present int
+		if err := tx.QueryRow("SELECT count(*) FROM snapshot.sqlite_master WHERE type='table' AND name=?", tbl).Scan(&present); err == nil && present > 0 {
+			if _, e = tx.Exec("DELETE FROM " + tbl + "; INSERT INTO " + tbl + " SELECT * FROM snapshot." + tbl); e != nil {
+				return e
+			}
+		}
 	}
 	return tx.Commit()
 }

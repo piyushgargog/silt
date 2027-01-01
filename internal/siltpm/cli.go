@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+const version = "dev"
 
 func Main(args []string) int {
 	a := &App{machine: slices.Contains(args, "--json")}
@@ -203,9 +203,13 @@ func (a *App) commands() *cobra.Command {
 	a.runCommands(root)
 	a.dailyCommands(root)
 	a.devCommands(root)
+	a.vcsCommands(root)
 	a.sandboxCommands(root)
 	a.syncCommands(root)
 	a.outboxCommands(root)
+	a.opsCommands(root)
+	a.plusViewCommands(root)
+	a.gitStateAndTemplateCommands(root)
 	a.snapshotCommands(root)
 	add(root, "backup FILE", "Create a consistent backup of all local projects", 1, func(c *cobra.Command, args []string) error {
 		if e := a.backup(args[0]); e != nil {
