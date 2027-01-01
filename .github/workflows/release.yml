@@ -128,31 +128,42 @@ jobs:
   publish-npm:
     needs: build-and-publish
     runs-on: ubuntu-latest
-    if: ${{ secrets.NPM_TOKEN != '' }}
+    env:
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
+        if: env.HAS_NPM_TOKEN == 'true'
       - uses: actions/setup-node@v4
+        if: env.HAS_NPM_TOKEN == 'true'
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
       - name: Publish siltpm to npm
+        if: env.HAS_NPM_TOKEN == 'true'
         working-directory: packaging/npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           npm version "${{ needs.build-and-publish.outputs.version }}" --no-git-tag-version
           SILTPM_SKIP_DOWNLOAD=1 npm publish --access public
+      - name: Skip npm publish (no token configured)
+        if: env.HAS_NPM_TOKEN != 'true'
+        run: echo "NPM_TOKEN not configured; skipping npm publish."
 
   publish-pypi:
     needs: build-and-publish
     runs-on: ubuntu-latest
-    if: ${{ secrets.PYPI_API_TOKEN != '' }}
+    env:
+      HAS_PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
+        if: env.HAS_PYPI_TOKEN == 'true'
       - uses: actions/setup-python@v5
+        if: env.HAS_PYPI_TOKEN == 'true'
         with:
           python-version: '3.12'
       - name: Build and publish siltpm to PyPI
+        if: env.HAS_PYPI_TOKEN == 'true'
         working-directory: packaging/pypi
         env:
           TWINE_USERNAME: __token__
@@ -162,3 +173,6 @@ jobs:
           pip install --upgrade build twine
           python -m build
           twine upload dist/*
+      - name: Skip PyPI publish (no token configured)
+        if: env.HAS_PYPI_TOKEN != 'true'
+        run: echo "PYPI_API_TOKEN not configured; skipping PyPI publish."
