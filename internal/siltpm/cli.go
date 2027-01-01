@@ -21,6 +21,9 @@ func newLocalProject(name string) *Project {
 
 func Main(args []string) int {
 	a := &App{machine: slices.Contains(args, "--json")}
+	if code, handled := a.tryVCSFastPath(args); handled {
+		return code
+	}
 	root := a.commands()
 	root.SetArgs(args)
 	defer func() {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -426,9 +427,10 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 				tree[slash] = hash
 				return filepath.SkipDir
 			}
-			// Load nested ignore rules scoped to this directory.
-			ig.loadDir(root, slash)
 			return nil
+		}
+		if name := d.Name(); slash != name && (name == ".gitignore" || name == ".siltpmignore") {
+			ig.loadFile(pathpkg.Dir(slash), path)
 		}
 		if ig.match(slash, false) {
 			return nil

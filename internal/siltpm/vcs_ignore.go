@@ -22,47 +22,50 @@ type vcsIgnore struct {
 	rules []ignoreRule
 }
 
+func (ig *vcsIgnore) loadFile(dirRel, file string) {
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return
+	}
+	for _, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		r := ignoreRule{baseDir: dirRel}
+		if strings.HasPrefix(line, "!") {
+			r.negated = true
+			line = strings.TrimPrefix(line, "!")
+		}
+		if strings.HasSuffix(line, "/") {
+			r.dirOnly = true
+			line = strings.TrimSuffix(line, "/")
+		}
+		if strings.HasPrefix(line, "/") {
+			r.anchored = true
+			line = strings.TrimPrefix(line, "/")
+		} else if strings.Contains(line, "/") {
+			r.anchored = true
+		}
+		line = strings.TrimPrefix(line, "**/")
+		if line == "" {
+			continue
+		}
+		r.pattern = line
+		ig.rules = append(ig.rules, r)
+	}
+}
+
 func (ig *vcsIgnore) loadDir(root, dirRel string) {
 	dirAbs := root
 	if dirRel != "" {
 		dirAbs = filepath.Join(root, filepath.FromSlash(dirRel))
 	}
 	for _, name := range []string{".gitignore", ".siltpmignore"} {
-		file := filepath.Join(dirAbs, name)
-		if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		for _, raw := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
-			line := strings.TrimSpace(raw)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			r := ignoreRule{baseDir: dirRel}
-			if strings.HasPrefix(line, "!") {
-				r.negated = true
-				line = strings.TrimPrefix(line, "!")
-			}
-			if strings.HasSuffix(line, "/") {
-				r.dirOnly = true
-				line = strings.TrimSuffix(line, "/")
-			}
-			if strings.HasPrefix(line, "/") {
-				r.anchored = true
-				line = strings.TrimPrefix(line, "/")
-			} else if strings.Contains(line, "/") {
-				r.anchored = true
-			}
-			line = strings.TrimPrefix(line, "**/")
-			if line == "" {
-				continue
-			}
-			r.pattern = line
-			ig.rules = append(ig.rules, r)
-		}
+		ig.loadFile(dirRel, filepath.Join(dirAbs, name))
 	}
 }
 
