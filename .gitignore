@@ -3,6 +3,7 @@
 /siltpmd.exe
 /siltpmd
 /dist/
+/.siltpm/
 *.db
 *.db-shm
 *.db-wal

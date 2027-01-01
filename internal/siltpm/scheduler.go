@@ -107,7 +107,7 @@ func (a *App) batch(ctx context.Context, p *Project, ids []string, provider adap
 	var items []work
 	for _, id := range ids {
 		t := p.task(id)
-		if t == nil {
+		if t == nil || t.Deleted != nil {
 			return nil, fail(3, "unknown task %s", id)
 		}
 		if p.status(t) != "ready" || t.Run != "" || len(p.children(t.ID)) != 0 {
@@ -207,6 +207,12 @@ func (a *App) runCommands(root *cobra.Command) {
 		timeout, _ := f.GetDuration("timeout")
 		name, _ := f.GetString("agent")
 		include, _ := f.GetBool("with-context")
+		maxAttempts, _ := f.GetInt("max-attempts")
+		for _, id := range args {
+			if err := a.enforceAttemptBudget(p.ID, id, maxAttempts); err != nil {
+				return err
+			}
+		}
 		provider, e := pickAgent(name)
 		if e != nil {
 			return e
@@ -230,6 +236,7 @@ func (a *App) runCommands(root *cobra.Command) {
 	c.Flags().Duration("timeout", 3*time.Minute, "Per-task time limit")
 	c.Flags().String("agent", "claude", "claude (default), codex, agy (alias gemini), opencode or custom")
 	c.Flags().Bool("with-context", false, "Send nonprivate task context")
+	c.Flags().Int("max-attempts", 0, "Optional maximum run attempts allowed per task (0 = unlimited)")
 	a.projectCommand(root, "agents", "List the latest 50 runs in this project", cobra.NoArgs, func(p *Project, c *cobra.Command, args []string) error {
 		rows, e := a.db.Query("SELECT body FROM runs WHERE project=? ORDER BY rowid DESC LIMIT 50", p.ID)
 		if e != nil {

@@ -349,8 +349,19 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		return a.out(report, "VCS fsck OK · %d snapshots · %d blobs verified", len(snaps), len(checkedBlobs))
 	})
 
-	// Bridge current lane changes directly into a single milestone Git commit.
+	// Bridge current lane changes directly into a single milestone Git commit (and optional push).
 	toGitCmd := a.projectCommand(grp, "to-git MESSAGE", "Stage changes and create one clean Git commit referencing the current snapshot", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+		push, _ := c.Flags().GetBool("push")
+		noAdd, _ := c.Flags().GetBool("no-add")
+		if push {
+			remote, _ := c.Flags().GetString("remote")
+			branch, _ := c.Flags().GetString("branch")
+			res, err := a.vcsPublish(p, args[0], remote, branch, noAdd, false)
+			if err != nil {
+				return err
+			}
+			return a.out(res, "Committed & pushed %s -> %s/%s (snapshot %s)", res["git_commit"], res["remote"], res["branch"], res["snapshot"])
+		}
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
@@ -361,13 +372,15 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		if msg == "" {
 			return fmt.Errorf("commit message required")
 		}
+		if err := ensureSiltIgnored(p.Root); err != nil {
+			return err
+		}
 		var snap vcsSnapshot
 		if err := vcsWithLock(p.Root, func() error {
 			return vcsCreateSnapshotLocked(p.Root, "", "", "human", "before to-git: "+msg, &snap)
 		}); err != nil {
 			return err
 		}
-		noAdd, _ := c.Flags().GetBool("no-add")
 		if !noAdd {
 			if _, err := gitRead(p.Root, "add", "-A"); err != nil {
 				return err
@@ -381,6 +394,10 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		return a.out(map[string]any{"git_commit": sha, "snapshot": snap.ID, "branch": snap.Branch}, "Committed %s (linked to snapshot %s)", sha, snap.ID)
 	})
 	toGitCmd.Flags().Bool("no-add", false, "Commit only already-staged Git changes")
+	toGitCmd.Flags().Bool("push", false, "Also push the commit to the configured Git remote")
+	toGitCmd.Flags().String("remote", "origin", "Git remote when --push is set")
+	toGitCmd.Flags().String("branch", "", "Target branch when --push is set (default: current branch)")
+	a.vcsGitHubCommands(grp)
 
 	// Remote snapshot repositories (local path, shared drive, or synced folder).
 	remGrp := &cobra.Command{Use: "remote", Short: "Manage snapshot VCS remotes (directory/shared-drive paths)"}

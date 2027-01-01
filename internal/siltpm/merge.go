@@ -139,6 +139,24 @@ func (m *mergePlan) merge(base, local, remote Snapshot) (Snapshot, error) {
 		if rt == nil {
 			return out, fail(4, "remote removed %s", lt.ID)
 		}
+		// Explicit delete-vs-edit conflict when one side tombstoned the task and the other modified it.
+		if (lt.Deleted != nil) != (rt.Deleted != nil) && (bt.Deleted == nil) {
+			if !reflect.DeepEqual(bt, lt) && !reflect.DeepEqual(bt, rt) {
+				m.conflicts = append(m.conflicts, Difference{lt.ID + ".deleted", bt.Deleted, lt.Deleted, rt.Deleted})
+				if m.take == "remote" {
+					out.Tasks = append(out.Tasks, rt)
+				} else {
+					out.Tasks = append(out.Tasks, lt)
+				}
+				continue
+			}
+			if rt.Deleted != nil {
+				out.Tasks = append(out.Tasks, rt)
+			} else {
+				out.Tasks = append(out.Tasks, lt)
+			}
+			continue
+		}
 		var task Task
 		if err = m.fields(lt.ID, bt, lt, rt, &task, "State", "Reason", "Completed"); err != nil {
 			return out, err

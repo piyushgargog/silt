@@ -18,7 +18,11 @@ All adapters run with an allowlisted environment, a bounded output buffer, and a
 
 ```powershell
 # Single task (uses default claude adapter)
-siltpm delegate T1 --file greeting.txt --with-context --timeout 3m
+siltpm delegate T1 --file greeting.txt --with-context --timeout 3m --max-attempts 3
+
+# Break a high-level objective into validated tasks (preview unless --apply)
+siltpm plan-ai "Add user authentication with JWT" --agent claude
+siltpm plan-ai "Add user authentication with JWT" --agent claude --apply
 
 # Pick a specific adapter
 siltpm delegate T1 --agent agy --with-context
