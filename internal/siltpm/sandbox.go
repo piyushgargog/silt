@@ -34,6 +34,8 @@ func checkDocker(ctx context.Context) (SandboxStatus, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, bin, "info", "--format", "{{.ServerVersion}}")
+	cmd.Dir = os.TempDir()
+	cmd.WaitDelay = 2 * time.Second
 	var out, diag limitedLog
 	cmd.Stdout = &out
 	cmd.Stderr = &diag
