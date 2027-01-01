@@ -96,7 +96,24 @@ func (a *App) orchestrationCommands(root *cobra.Command) {
 	f.Int("attempts", 3, "Lifetime attempts per task")
 	f.Duration("timeout", 3*time.Minute, "Deadline per attempt")
 	f.StringArray("route", nil, "TASK=adapter, or TASK=- to clear")
-	cmd := a.projectCommand(root, "orchestrate [TASK...]", "Preview or dispatch ready tasks in dependency order, resuming persisted runs", cobra.ArbitraryArgs, func(p *Project, c *cobra.Command, args []string) error {
+	cmd := a.projectCommand(root, "orchestrate [TASK...]", "Preview or dispatch ready tasks in dependency order (pass --portfolio for cross-project)", cobra.ArbitraryArgs, func(p *Project, c *cobra.Command, args []string) error {
+		portfolioMode, _ := c.Flags().GetBool("portfolio")
+		apply, _ := c.Flags().GetBool("apply")
+		contextFlag, _ := c.Flags().GetBool("with-context")
+		budget, _ := c.Flags().GetInt("budget")
+		if budget < 1 || budget > 1000 {
+			return fail(2, "use a dispatch budget between 1 and 1000")
+		}
+		if portfolioMode {
+			if len(args) > 0 {
+				return fail(2, "do not pass task IDs with --portfolio")
+			}
+			rep, e := a.dispatchPortfolio(c.Context(), budget, apply, contextFlag)
+			if e != nil {
+				return e
+			}
+			return a.out(rep, "Portfolio dispatch: %d runs · %d project(s) · remaining budget %d", rep.TotalRuns, len(rep.Projects), rep.RemainingBudget)
+		}
 		selected := map[string]bool{}
 		for _, id := range args {
 			t := p.task(id)
@@ -104,12 +121,6 @@ func (a *App) orchestrationCommands(root *cobra.Command) {
 				return fail(3, "unknown task %s", id)
 			}
 			selected[t.UID] = true
-		}
-		apply, _ := c.Flags().GetBool("apply")
-		contextFlag, _ := c.Flags().GetBool("with-context")
-		budget, _ := c.Flags().GetInt("budget")
-		if budget < 1 || budget > 1000 {
-			return fail(2, "use a dispatch budget between 1 and 1000")
 		}
 		scope := *a
 		scope.project = p.ID
@@ -137,6 +148,100 @@ func (a *App) orchestrationCommands(root *cobra.Command) {
 	cmd.Flags().Bool("apply", false, "Start or resume dispatch under the current policy")
 	cmd.Flags().Bool("with-context", false, "Send nonprivate project context")
 	cmd.Flags().Int("budget", 32, "Maximum new attempts in this invocation")
+	cmd.Flags().Bool("portfolio", false, "Dispatch across all active unpaused projects under one shared run budget")
+}
+
+type portfolioDispatchReport struct {
+	Projects        map[string]workflowReport `json:"projects"`
+	TotalRuns       int                       `json:"total_runs"`
+	RemainingBudget int                       `json:"remaining_budget"`
+	SkippedPaused   []string                  `json:"skipped_paused,omitempty"`
+}
+
+func (a *App) dispatchPortfolio(ctx context.Context, budget int, apply, include bool) (portfolioDispatchReport, error) {
+	rep := portfolioDispatchReport{Projects: map[string]workflowReport{}, RemainingBudget: budget}
+	ps, err := a.projects()
+	if err != nil {
+		return rep, err
+	}
+	slices.SortFunc(ps, func(x, y *Project) int { return strings.Compare(x.ID, y.ID) })
+	var locks []*os.File
+	defer func() {
+		for _, f := range locks {
+			_ = f.Close()
+		}
+	}()
+	if apply {
+		for _, p := range ps {
+			if p.State != "active" || policyFor(p).Mode == "paused" {
+				continue
+			}
+			f, err := os.OpenFile(filepath.Join(a.home, "dispatch-"+digest([]byte(p.ID))+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+			if err != nil {
+				return rep, err
+			}
+			ok, err := tryVCSLock(f)
+			if err != nil {
+				_ = f.Close()
+				return rep, err
+			}
+			if !ok {
+				_ = f.Close()
+				return rep, fail(4, "another dispatcher is running for %s", p.Name)
+			}
+			locks = append(locks, f)
+		}
+	}
+	// Iteratively dispatch ready tasks across active projects until fixed point or budget exhausted.
+	for {
+		if err := ctx.Err(); err != nil {
+			return rep, err
+		}
+		ps, err = a.projects()
+		if err != nil {
+			return rep, err
+		}
+		slices.SortFunc(ps, func(x, y *Project) int { return strings.Compare(x.ID, y.ID) })
+		attachDependencies(ps)
+		progressed := false
+		rep.SkippedPaused = nil
+		for _, p := range ps {
+			if p.State != "active" {
+				continue
+			}
+			if policyFor(p).Mode == "paused" {
+				rep.SkippedPaused = append(rep.SkippedPaused, p.Name)
+				continue
+			}
+			scope := *a
+			scope.project = p.ID
+			scope.quiet = true
+			sub, err := scope.dispatch(ctx, nil, rep.RemainingBudget, apply, include)
+			if err != nil {
+				return rep, err
+			}
+			prev := rep.Projects[p.Name]
+			prev.Runs = append(prev.Runs, sub.Runs...)
+			prev.Completed = append(prev.Completed, sub.Completed...)
+			prev.Recovered = append(prev.Recovered, sub.Recovered...)
+			prev.Ready = sub.Ready
+			prev.Pending = sub.Pending
+			prev.Blocked = sub.Blocked
+			prev.Exhausted = sub.Exhausted
+			rep.Projects[p.Name] = prev
+			if len(sub.Runs) > 0 || len(sub.Completed) > 0 || len(sub.Recovered) > 0 {
+				rep.TotalRuns += len(sub.Runs)
+				rep.RemainingBudget -= len(sub.Runs)
+				progressed = true
+			}
+			if apply && rep.RemainingBudget <= 0 {
+				return rep, nil
+			}
+		}
+		if !apply || !progressed {
+			return rep, nil
+		}
+	}
 }
 
 func (a *App) dispatch(ctx context.Context, selected map[string]bool, budget int, apply, include bool) (workflowReport, error) {

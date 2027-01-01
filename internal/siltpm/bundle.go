@@ -2,6 +2,12 @@ package siltpm
 
 import (
 	"archive/zip"
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"github.com/piyushgargog/silt/internal/tagref"
@@ -12,6 +18,98 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+const (
+	bundleEncMagic  = "SILTBUND\x01"
+	bundlePBKDFIter = 210000
+	bundleSaltLen   = 16
+	bundleNonceLen  = 12
+)
+
+func readBundlePassphrase(envName, filePath string) ([]byte, error) {
+	if envName != "" && filePath != "" {
+		return nil, fail(2, "use either --passphrase-env or --passphrase-file, not both")
+	}
+	if envName != "" {
+		v := os.Getenv(envName)
+		if v == "" {
+			return nil, fail(2, "environment variable %s is empty or unset", envName)
+		}
+		return []byte(v), nil
+	}
+	if filePath != "" {
+		raw, err := os.ReadFile(filePath)
+		if err != nil {
+			return nil, fail(2, "cannot read passphrase file: %v", err)
+		}
+		pw := bytes.TrimRight(raw, "\r\n")
+		if len(pw) == 0 {
+			return nil, fail(2, "passphrase file is empty")
+		}
+		return pw, nil
+	}
+	return nil, nil
+}
+
+func encryptBundleBytes(plain, pass []byte) ([]byte, error) {
+	salt := make([]byte, bundleSaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	key, err := pbkdf2.Key(sha256.New, string(pass), salt, bundlePBKDFIter, 32)
+	if err != nil {
+		return nil, err
+	}
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, bundleNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	ct := gcm.Seal(nil, nonce, plain, []byte(bundleEncMagic))
+	var out bytes.Buffer
+	out.WriteString(bundleEncMagic)
+	out.Write(salt)
+	out.Write(nonce)
+	out.Write(ct)
+	return out.Bytes(), nil
+}
+
+func decryptBundleBytes(raw, pass []byte) ([]byte, error) {
+	headerLen := len(bundleEncMagic) + bundleSaltLen + bundleNonceLen
+	if len(raw) < headerLen+16 {
+		return nil, fail(7, "truncated encrypted bundle")
+	}
+	if len(pass) == 0 {
+		return nil, fail(5, "bundle is encrypted; supply --passphrase-env or --passphrase-file")
+	}
+	salt := raw[len(bundleEncMagic) : len(bundleEncMagic)+bundleSaltLen]
+	nonce := raw[len(bundleEncMagic)+bundleSaltLen : headerLen]
+	ct := raw[headerLen:]
+	key, err := pbkdf2.Key(sha256.New, string(pass), salt, bundlePBKDFIter, 32)
+	if err != nil {
+		return nil, err
+	}
+	blk, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := gcm.Open(nil, nonce, ct, []byte(bundleEncMagic))
+	if err != nil {
+		return nil, fail(7, "cannot decrypt bundle (wrong passphrase or tampered archive)")
+	}
+	return plain, nil
+}
 
 // Separate the working tree from its lane tip so unsaved edits survive a move.
 type projectBundle struct {
@@ -77,7 +175,7 @@ func (b *projectBundle) check() (map[string]bool, error) {
 	return hashes, nil
 }
 
-func exportBundle(p *Project, path string) error {
+func exportBundle(p *Project, path string, pass []byte) error {
 	if p.Root == "" {
 		return fail(3, "link a directory before bundling")
 	}
@@ -127,18 +225,8 @@ func exportBundle(p *Project, path string) error {
 		p.Commands = nil
 		p.Policy = nil
 		p.Repos = nil
-		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			return e
-		}
-		ok := false
-		defer func() {
-			f.Close()
-			if !ok {
-				os.Remove(path)
-			}
-		}()
-		w := zip.NewWriter(f)
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
 		meta, e := w.Create("project.json")
 		if e != nil {
 			return e
@@ -162,6 +250,27 @@ func exportBundle(p *Project, path string) error {
 		if e = w.Close(); e != nil {
 			return e
 		}
+		payload := buf.Bytes()
+		if len(pass) > 0 {
+			payload, e = encryptBundleBytes(payload, pass)
+			if e != nil {
+				return e
+			}
+		}
+		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return e
+		}
+		ok := false
+		defer func() {
+			f.Close()
+			if !ok {
+				os.Remove(path)
+			}
+		}()
+		if _, e = f.Write(payload); e != nil {
+			return e
+		}
 		if e = f.Sync(); e != nil {
 			return e
 		}
@@ -173,12 +282,24 @@ func exportBundle(p *Project, path string) error {
 	})
 }
 
-func (a *App) unpackBundle(file, dir string) error {
-	z, e := zip.OpenReader(file)
+func (a *App) unpackBundle(file, dir string, pass []byte) error {
+	raw, e := os.ReadFile(file)
 	if e != nil {
 		return e
 	}
-	defer z.Close()
+	var z *zip.Reader
+	if bytes.HasPrefix(raw, []byte(bundleEncMagic)) {
+		plain, err := decryptBundleBytes(raw, pass)
+		if err != nil {
+			return err
+		}
+		z, e = zip.NewReader(bytes.NewReader(plain), int64(len(plain)))
+	} else {
+		z, e = zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	}
+	if e != nil {
+		return e
+	}
 	read := func(name string, max int64) ([]byte, error) {
 		f, e := z.Open(name)
 		if e != nil {
@@ -281,24 +402,41 @@ func (a *App) unpackBundle(file, dir string) error {
 func (a *App) bundleCommands(root *cobra.Command) {
 	g := &cobra.Command{Use: "bundle", Short: "Move a project with private memory, working files and snapshot history"}
 	root.AddCommand(g)
-	a.projectCommand(g, "create FILE", "Write a private ZIP for one project outside its checkout", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	createCmd := a.projectCommand(g, "create FILE", "Write a private ZIP (optionally AES-256-GCM encrypted) for one project outside its checkout", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root != "" {
 			if rel, e := filepath.Rel(canonicalPath(p.Root), canonicalPath(args[0])); e == nil && filepath.IsLocal(rel) {
 				return fail(4, "choose a backup path outside the project")
 			}
 		}
-		if err := exportBundle(p, args[0]); err != nil {
+		envName, _ := c.Flags().GetString("passphrase-env")
+		pwFile, _ := c.Flags().GetString("passphrase-file")
+		pass, err := readBundlePassphrase(envName, pwFile)
+		if err != nil {
 			return err
 		}
-		return a.out(args[0], "Saved private project bundle %s", args[0])
+		if err := exportBundle(p, args[0], pass); err != nil {
+			return err
+		}
+		return a.out(map[string]any{"file": args[0], "encrypted": len(pass) > 0}, "Saved private project bundle %s (encrypted=%v)", args[0], len(pass) > 0)
 	})
+	createCmd.Flags().String("passphrase-env", "", "Environment variable holding encryption passphrase (AES-256-GCM)")
+	createCmd.Flags().String("passphrase-file", "", "File holding encryption passphrase (AES-256-GCM)")
+
 	imp := &cobra.Command{Use: "restore FILE DIRECTORY", Short: "Verify a trusted bundle and register it in a new directory", Args: cobra.ExactArgs(2), RunE: func(c *cobra.Command, args []string) error {
 		yes, _ := c.Flags().GetBool("yes")
 		if !yes {
 			return fail(5, "pass --yes for a trusted bundle")
 		}
-		return a.unpackBundle(args[0], args[1])
+		envName, _ := c.Flags().GetString("passphrase-env")
+		pwFile, _ := c.Flags().GetString("passphrase-file")
+		pass, err := readBundlePassphrase(envName, pwFile)
+		if err != nil {
+			return err
+		}
+		return a.unpackBundle(args[0], args[1], pass)
 	}}
 	imp.Flags().Bool("yes", false, "Trust the bundle and restore")
+	imp.Flags().String("passphrase-env", "", "Environment variable holding decryption passphrase")
+	imp.Flags().String("passphrase-file", "", "File holding decryption passphrase")
 	g.AddCommand(imp)
 }
