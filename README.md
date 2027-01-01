@@ -84,7 +84,7 @@ Inspired by Jujutsu (`jj`), Taskwarrior, Beads (`bd`), and terminal Kanban tools
 
 ## Agent-native snapshot VCS (`siltpm snap`)
 
-A built-in content-addressed snapshot VCS stored inside `.siltpm/vcs/` — designed for AI agents without staging friction, destructive commands, or polluting your Git log. Works with or without a Git repository. Blobs are gzip-compressed SHA-256 objects; `.gitignore` and `.siltpmignore` rules are respected automatically, and `delegate` / `approve` auto-capture recovery snapshots.
+A built-in content-addressed snapshot VCS stored inside `.siltpm/vcs/` — designed for AI agents without staging friction, destructive commands, or polluting your Git log. Works with or without a Git repository. Blobs are gzip-compressed SHA-256 objects (up to 50 MiB, preserving executable bits); nested `.gitignore` and `.siltpmignore` rules are respected, mutating ops use atomic temp-renames + an exclusive lock file, and `delegate` / `approve` auto-capture recovery snapshots.
 
 | Command | Purpose |
 | --- | --- |
@@ -96,9 +96,15 @@ A built-in content-addressed snapshot VCS stored inside `.siltpm/vcs/` — desig
 | `siltpm snap branch [NAME]` | List lanes or create/switch to a new lane (e.g., `agent/T1`) |
 | `siltpm snap switch NAME [--no-restore]` | Auto-save current dirty state, then switch lanes cleanly |
 | `siltpm snap merge LANE [--agent NAME]` | 3-way DAG merge with LCA base; inserts conflict markers on overlaps (exit `4`) |
+| `siltpm snap amend [MSG]` | Update current lane tip snapshot in place |
+| `siltpm snap squash N [MSG]` | Collapse last `N` linear snapshots into one milestone snapshot |
 | `siltpm snap restore SNAP_ID [--file PATH] --yes` | Save a safety snapshot first, then restore all or selected file(s) |
+| `siltpm snap remote add|list|remove` | Manage filesystem/shared-drive snapshot remotes |
+| `siltpm snap push|pull [REMOTE] [LANE] [--force]` | Fast-forward-checked incremental snapshot + blob sync |
+| `siltpm snap to-git MSG [--no-add]` | Create one clean Git commit tagged with `Silt-Snapshot:` |
+| `siltpm snap fsck` | Verify SHA-256 integrity of every snapshot and blob |
 | `siltpm snap gc [--dry-run]` | Garbage-collect unreferenced orphan blobs |
-| `siltpm snap oplog` | Inspect every VCS operation (save, branch, switch, merge, restore, gc) |
+| `siltpm snap oplog` | Inspect every VCS operation |
 
 ## Memory, handoffs, and snapshots
 
