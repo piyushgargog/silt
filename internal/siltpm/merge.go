@@ -21,9 +21,16 @@ type Difference struct {
 }
 type mergePlan struct {
 	take      string
+	choices   map[string]string
 	conflicts []Difference
 }
 
+func (m *mergePlan) choice(field string) string {
+	if side := m.choices[field]; side != "" {
+		return side
+	}
+	return m.take
+}
 func (m *mergePlan) field(key string, base, local, remote any) any {
 	if reflect.DeepEqual(local, remote) || reflect.DeepEqual(remote, base) {
 		return local
@@ -32,7 +39,7 @@ func (m *mergePlan) field(key string, base, local, remote any) any {
 		return remote
 	}
 	m.conflicts = append(m.conflicts, Difference{key, base, local, remote})
-	if m.take == "remote" {
+	if m.choice(key) == "remote" {
 		return remote
 	}
 	return local
@@ -143,7 +150,7 @@ func (m *mergePlan) merge(base, local, remote Snapshot) (Snapshot, error) {
 		if (lt.Deleted != nil) != (rt.Deleted != nil) && (bt.Deleted == nil) {
 			if !reflect.DeepEqual(bt, lt) && !reflect.DeepEqual(bt, rt) {
 				m.conflicts = append(m.conflicts, Difference{lt.ID + ".deleted", bt.Deleted, lt.Deleted, rt.Deleted})
-				if m.take == "remote" {
+				if m.choice(lt.ID+".deleted") == "remote" {
 					out.Tasks = append(out.Tasks, rt)
 				} else {
 					out.Tasks = append(out.Tasks, lt)
@@ -192,7 +199,7 @@ func (m *mergePlan) merge(base, local, remote Snapshot) (Snapshot, error) {
 	}
 	p.rollup()
 	for _, t := range p.Tasks {
-		if t.State == "done" && p.blocked(t) != "" {
+		if t.Deleted == nil && t.State == "done" && p.blocked(t) != "" {
 			return out, fail(4, "merged result blocks completed task %s", t.ID)
 		}
 	}

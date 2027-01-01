@@ -11,9 +11,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/piyushgargog/silt/internal/tagref"
 )
 
 const vcsMaxFileSize = 50 << 20 // 50 MiB per tracked file blob
@@ -81,6 +84,9 @@ func vcsHead(root string) (string, error) {
 
 func vcsRefPath(root, branch string) (string, error) {
 	branch = strings.TrimSpace(branch)
+	if tagref.IsSnapshot(branch) {
+		return "", fmt.Errorf("snapshot IDs are reserved")
+	}
 	if branch == "" || strings.Contains(branch, "..") || strings.ContainsAny(branch, "\\:*?\"<>| \t\r\n") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") {
 		return "", fmt.Errorf("invalid branch name %q", branch)
 	}
@@ -191,7 +197,7 @@ func vcsLoadSparse(root string) []string {
 	return prefixes
 }
 
-func vcsSaveSparse(root string, prefixes []string) error {
+func vcsCleanSparse(prefixes []string) []string {
 	var clean []string
 	for _, p := range prefixes {
 		s := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "./")
@@ -204,6 +210,11 @@ func vcsSaveSparse(root string, prefixes []string) error {
 		}
 	}
 	slices.Sort(clean)
+	return clean
+}
+
+func vcsSaveSparse(root string, prefixes []string) error {
+	clean := vcsCleanSparse(prefixes)
 	if len(clean) == 0 {
 		err := os.Remove(vcsSparseFile(root))
 		if os.IsNotExist(err) {
@@ -247,7 +258,7 @@ func vcsFilterTreeSparse(tree map[string]string, prefixes []string) map[string]s
 
 // vcsReadBlob transparently reads both gzip-compressed and legacy raw blobs.
 func vcsReadBlob(root, h string) ([]byte, error) {
-	if len(h) != 64 {
+	if _, err := hex.DecodeString(h); len(h) != 64 || err != nil {
 		return nil, fmt.Errorf("invalid blob hash %q", h)
 	}
 	raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", h[:2], h[2:]))
@@ -260,7 +271,14 @@ func vcsReadBlob(root, h string) ([]byte, error) {
 			return nil, err
 		}
 		defer zr.Close()
-		return io.ReadAll(io.LimitReader(zr, vcsMaxFileSize+1))
+		raw, err = io.ReadAll(io.LimitReader(zr, vcsMaxFileSize+1))
+		if err != nil {
+			return nil, err
+		}
+	}
+	sum := sha256.Sum256(raw)
+	if len(raw) > vcsMaxFileSize || hex.EncodeToString(sum[:]) != h {
+		return nil, fail(7, "invalid content for blob %s", h)
 	}
 	return raw, nil
 }
@@ -285,10 +303,47 @@ func vcsShouldSkip(rel string) bool {
 // vcsScanTreeWithModes hashes eligible regular files respecting built-in
 // exclusions plus nested .gitignore and .siltpmignore rules, capturing mode bits.
 func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[string]uint32, error) {
+	tree, modes, err := vcsDiskTree(root, writeBlobs)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Sparse omissions are inherited, never recorded as deletions.
+	if prefixes := vcsLoadSparse(root); len(prefixes) > 0 || runtime.GOOS == "windows" {
+		branch, err := vcsHead(root)
+		if err != nil {
+			return nil, nil, err
+		}
+		if tip := vcsBranchTip(root, branch); tip != "" {
+			base, err := vcsLoadSnapshot(root, tip)
+			if err != nil {
+				return nil, nil, err
+			}
+			for rel, h := range base.Tree {
+				// Windows does not expose the executable bit in FileMode.
+				if runtime.GOOS == "windows" && tree[rel] != "" && base.Modes[rel]&0111 != 0 && modes[rel] == 0 {
+					modes[rel] = base.Modes[rel]
+				}
+				if _, exists := tree[rel]; !exists && !vcsMatchesSparse(rel, prefixes) {
+					tree[rel] = h
+					if mode := base.Modes[rel]; mode != 0 {
+						modes[rel] = mode
+					}
+				}
+			}
+		}
+	}
+	return tree, modes, nil
+}
+
+func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]uint32, error) {
 	ig := loadVCSIgnore(root)
 	tree := map[string]string{}
 	modes := map[string]uint32{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+	pins, err := checkoutPins(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -307,6 +362,25 @@ func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[
 			if ig.match(slash, true) {
 				return filepath.SkipDir
 			}
+			if _, e := os.Lstat(filepath.Join(path, ".git")); e == nil {
+				oid, e := gitRead(path, "rev-parse", "--verify", "HEAD")
+				if e != nil {
+					return fmt.Errorf("read nested repository %s: %w", slash, e)
+				}
+				pins[slash] = oid
+			}
+			if oid, ok := pins[slash]; ok {
+				if !validPin(oid) {
+					return fail(7, "invalid submodule pin at %s", slash)
+				}
+				modes[slash] = gitLink
+				hash, e := diskBlob(root, []byte(oid), writeBlobs)
+				if e != nil {
+					return e
+				}
+				tree[slash] = hash
+				return filepath.SkipDir
+			}
 			// Load nested ignore rules scoped to this directory.
 			ig.loadDir(root, slash)
 			return nil
@@ -315,6 +389,15 @@ func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
+			dest, e := os.Readlink(path)
+			if e != nil {
+				return e
+			}
+			hash, e := diskBlob(root, []byte(filepath.ToSlash(dest)), writeBlobs)
+			if e != nil {
+				return e
+			}
+			tree[slash], modes[slash] = hash, gitSymlink
 			return nil
 		}
 		info, err := d.Info()
@@ -325,15 +408,9 @@ func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[
 		if err != nil {
 			return err
 		}
-		if writeBlobs {
-			h, err := vcsWriteBlob(root, data)
-			if err != nil {
-				return err
-			}
-			tree[slash] = h
-		} else {
-			sum := sha256.Sum256(data)
-			tree[slash] = hex.EncodeToString(sum[:])
+		tree[slash], err = diskBlob(root, data, writeBlobs)
+		if err != nil {
+			return err
 		}
 		if perm := info.Mode().Perm(); perm&0111 != 0 {
 			modes[slash] = uint32(perm)
@@ -359,6 +436,13 @@ func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, ag
 			return vcsSnapshot{}, err
 		}
 	}
+	snap, err := writeDetached(root, branch, parents, taskID, agent, message, tree, modes)
+	if err != nil {
+		return vcsSnapshot{}, err
+	}
+	return snap, vcsSetBranchTip(root, branch, snap.ID)
+}
+func writeDetached(root, branch string, parents []string, taskID, agent, message string, tree map[string]string, modes map[string]uint32) (vcsSnapshot, error) {
 	parent := ""
 	if len(parents) > 0 {
 		parent = parents[0]
@@ -377,9 +461,6 @@ func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, ag
 	if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
 		return vcsSnapshot{}, err
 	}
-	if err = vcsSetBranchTip(root, branch, id); err != nil {
-		return vcsSnapshot{}, err
-	}
 	return snap, nil
 }
 
@@ -392,6 +473,9 @@ func vcsCreateSnapshot(root, branch, taskID, agent, message string) (vcsSnapshot
 }
 
 func vcsCreateSnapshotLocked(root, branch, taskID, agent, message string, out *vcsSnapshot) error {
+	if err := noPendingMerge(root); err != nil {
+		return err
+	}
 	if err := vcsInit(root); err != nil {
 		return err
 	}
@@ -433,22 +517,32 @@ func vcsLoadSnapshot(root, id string) (vcsSnapshot, error) {
 	if id == "" || strings.Contains(id, "..") || strings.ContainsRune(id, '\\') {
 		return snap, fail(3, "invalid snapshot ID %q", id)
 	}
-	// Resolve branch lane names (including slashes like agent/feat) before snapshot IDs.
-	var path string
-	if tip := vcsBranchTip(root, id); tip != "" {
-		path = filepath.Join(vcsDir(root), "snapshots", tip+".json")
-	} else {
-		if strings.ContainsRune(id, '/') {
-			return snap, fail(3, "lane or snapshot %q not found", id)
+	if !tagref.IsSnapshot(id) {
+		if tip := vcsBranchTip(root, id); tip != "" {
+			id = tip
+		} else {
+			tags, err := loadTags(root)
+			if err != nil {
+				return snap, err
+			}
+			if t, ok := tags[id]; ok {
+				id = t.Snapshot
+			}
 		}
-		path = filepath.Join(vcsDir(root), "snapshots", id+".json")
 	}
+	if !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
+		return snap, fail(3, "unknown snapshot, tag or lane %q", id)
+	}
+	path := filepath.Join(vcsDir(root), "snapshots", id+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return snap, fail(3, "snapshot %q not found", id)
 	}
 	if err = json.Unmarshal(data, &snap); err != nil {
 		return snap, err
+	}
+	if snap.ID != id {
+		return snap, fail(7, "snapshot identity mismatch for %s", id)
 	}
 	return snap, nil
 }
@@ -507,11 +601,11 @@ func vcsListSnapshots(root, branch, taskID string, limit int) ([]vcsSnapshot, er
 		}
 		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			continue
+			return nil, err
 		}
 		var s vcsSnapshot
-		if json.Unmarshal(data, &s) != nil {
-			continue
+		if json.Unmarshal(data, &s) != nil || s.ID+".json" != e.Name() {
+			return nil, fail(7, "invalid snapshot file %s", e.Name())
 		}
 		if branch != "" && s.Branch != branch {
 			continue
@@ -561,40 +655,29 @@ func vcsListAncestry(root, branch, taskID string, limit int) ([]vcsSnapshot, err
 	return all, nil
 }
 
-func vcsApplyTreeWithModes(root string, target map[string]string, modes map[string]uint32) error {
-	current, err := vcsScanTree(root, false)
-	if err != nil {
-		return err
+func vcsCheckPath(root, rel string) error {
+	if !fs.ValidPath(rel) || rel == "." || !filepath.IsLocal(rel) || strings.Contains(rel, "\\") || vcsShouldSkip(strings.ToLower(rel)) {
+		return fail(7, "invalid checkout path %q", rel)
 	}
-	for rel := range current {
-		if _, keep := target[rel]; !keep {
-			_ = os.Remove(filepath.Join(root, filepath.FromSlash(rel)))
+	path := root
+	for _, part := range strings.Split(rel, "/") {
+		path = filepath.Join(path, part)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			break
 		}
-	}
-	for rel, h := range target {
-		perm := os.FileMode(0644)
-		if m, ok := modes[rel]; ok && m != 0 {
-			perm = os.FileMode(m)
-		}
-		if current[rel] == h {
-			if perm&0111 != 0 {
-				_ = os.Chmod(filepath.Join(root, filepath.FromSlash(rel)), perm)
-			}
-			continue
-		}
-		data, err := vcsReadBlob(root, h)
 		if err != nil {
-			return fmt.Errorf("missing blob for %s: %w", rel, err)
-		}
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		if err = os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 			return err
 		}
-		if err = vcsWriteAtomic(full, data, perm); err != nil {
-			return err
+		if info.Mode()&os.ModeSymlink != 0 && path != filepath.Join(root, filepath.FromSlash(rel)) {
+			return fail(4, "checkout would traverse a symlink at %s", path)
 		}
 	}
 	return nil
+}
+
+func vcsApplyTreeWithModes(root string, target map[string]string, modes map[string]uint32) error {
+	return checkout(root, target, modes, nil)
 }
 
 func vcsApplyTree(root string, target map[string]string) error {

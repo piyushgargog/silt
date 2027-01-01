@@ -155,3 +155,32 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 - `siltpm snap git-status` / `siltpm snap from-git [REF] [--task T]` — inspect colocated Git alignment or import a Git commit tree (with POSIX modes).
 - `siltpm completion powershell|bash|zsh|fish` — generate shell completion scripts (does not open SQLite).
 - `siltpm --version` — print build version.
+
+## Bundles, history replay & tags
+
+| Command | Description |
+| --- | --- |
+| `siltpm bundle create FILE` | Write a portable private ZIP (PM DB records, private memory, working files, snapshots, and tags) outside the checkout |
+| `siltpm bundle restore FILE DIRECTORY` | Verify and restore a trusted bundle into a new directory and database |
+| `siltpm snap tag [NAME] [-m MSG] [-d]` | Create, list, inspect, or delete lightweight and annotated snapshot tags |
+| `siltpm snap recover [--yes]` | Inspect or roll back an interrupted multi-file Silt checkout |
+| `siltpm snap stash [push\|list\|apply\|pop\|drop]` | Save and restore working tree edits on a local stack |
+| `siltpm snap cherry-pick\|revert\|rebase REF` | Replay, history-preserving revert, or rebase snapshot changes on a clean lane |
+| `siltpm snap abort` | Restore the pre-merge snapshot and clear pending merge state |
+| `siltpm snap blame FILE [REF]` | Show first-parent line origins for a file |
+| `siltpm snap bisect GOOD BAD` | Compute the next first-parent midpoint without modifying files |
+| `siltpm git tag-push\|tag-import NAME [--yes]` | Mirror a verified Silt release tag to or from Git |
+
+## Releases, portfolio & orchestration
+
+| Command | Description |
+| --- | --- |
+| `siltpm version` / `siltpm version bump major\|minor\|patch [--apply]` | Show highest reachable semver tag or preview/draft a bump |
+| `siltpm changelog [--since REF] [--to REF]` | Build release notes from reachable snapshots, linked tasks, and agents |
+| `siltpm release create\|preview\|show\|approve\|publish\|withdraw\|rollback VERSION` | Full release lifecycle (first publish note: add `/.siltpm/` to `.gitignore` and snapshot before creating/approving a release so `snap publish` preserves the exact approved tree) |
+| `siltpm release git-tag VERSION [--sign]` | Create a local Git tag referencing a published Silt release |
+| `siltpm depends-on TASK PROJECT PREREQUISITE [--remove]` | Link a cross-project dependency by stable UID (cycle-checked across DB) |
+| `siltpm portfolio [--capacity 40] [--sprint S]` | Critical path, workload, capacity overages, unestimated and blocked work across active projects |
+| `siltpm inbox PERSON` | Open assignments and shared `@mentions` across active projects |
+| `siltpm policy [--mode paused\|review\|checked] [--jobs N] [--attempts N] [--timeout D] [--route TASK=AGENT]` | Set per-project autonomy, worker limits, attempt budget, and task routing |
+| `siltpm orchestrate [TASK...] [--apply] [--budget N] [--with-context]` | Preview or dispatch ready tasks in dependency order with restart-safe recovery and shared run budget |

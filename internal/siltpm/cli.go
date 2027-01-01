@@ -13,7 +13,11 @@ import (
 	"time"
 )
 
-const version = "dev"
+var version = "dev"
+
+func newLocalProject(name string) *Project {
+	return &Project{ID: uuid.NewString(), Name: name, Mode: "tasks", State: "active", Priority: "normal", Tasks: []*Task{}}
+}
 
 func Main(args []string) int {
 	a := &App{machine: slices.Contains(args, "--json")}
@@ -40,6 +44,9 @@ func Main(args []string) int {
 	return 0
 }
 func (a *App) out(data any, format string, args ...any) error {
+	if a.quiet {
+		return nil
+	}
 	if a.machine {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema": 1, "ok": true, "data": data})
 	}
@@ -86,7 +93,7 @@ func (a *App) commands() *cobra.Command {
 		if len(args) > 0 {
 			name = strings.TrimSpace(args[0])
 		}
-		p := &Project{ID: uuid.NewString(), Name: name, Mode: "tasks", State: "active", Priority: "normal", Tasks: []*Task{}}
+		p := newLocalProject(name)
 		var e error
 		if c.Name() == "init" {
 			e = a.link(p)
@@ -99,6 +106,7 @@ func (a *App) commands() *cobra.Command {
 		return a.out(p, "Created %s  ·  %s", name, p.ID)
 	}
 	add(root, "init [name]", "Link this directory to a new project", 1, create).Args = cobra.MaximumNArgs(1)
+	a.gitCommands(root)
 	pc := &cobra.Command{Use: "project", Short: "Manage projects without a folder"}
 	root.AddCommand(pc)
 	add(pc, "create NAME", "Create a folderless project", 1, create)
@@ -110,10 +118,27 @@ func (a *App) commands() *cobra.Command {
 	})
 	add(root, "list", "List all projects, including archived ones", 0, func(c *cobra.Command, args []string) error { return a.dashboard(true) })
 	for _, name := range []string{"archive", "reopen", "complete", "pause", "plan"} {
-		local(name, "Set project state: "+name, 0, func(p *Project, c *cobra.Command, args []string) error {
+		stateCmd := local(name, "Set project state: "+name, 0, func(p *Project, c *cobra.Command, args []string) error {
+			if name == "complete" {
+				allow, _ := c.Flags().GetBool("allow-open")
+				for _, t := range p.Tasks {
+					if t.Deleted != nil || t.State == "done" {
+						continue
+					}
+					if t.held() || t.Run != "" {
+						return fail(4, "resolve active claim or run on %s before completing", t.ID)
+					}
+					if !allow {
+						return fail(4, "%s is unfinished, finish open tasks or pass --allow-open", t.ID)
+					}
+				}
+			}
 			p.State = map[string]string{"archive": "archived", "reopen": "active", "complete": "completed", "pause": "paused", "plan": "planning"}[name]
 			return a.change(p, p.Name+" · "+p.State, p)
 		})
+		if name == "complete" {
+			stateCmd.Flags().Bool("allow-open", false, "Close with unfinished tasks after resolving claims and runs")
+		}
 	}
 	local("priority LEVEL", "Set project priority (high, normal, low)", 1, func(p *Project, c *cobra.Command, args []string) error {
 		p.Priority = args[0]
@@ -143,6 +168,8 @@ func (a *App) commands() *cobra.Command {
 		f.String("parent", "", "Parent task ID or '-' for top level")
 		f.StringSlice("after", nil, "Prerequisites (T1,T2 or '-' to clear)")
 		f.StringSlice("tag", nil, "Comma-separated tags")
+		f.Float64("hours", 0, "Estimated working hours")
+		f.String("sprint", "", "Sprint name")
 		f.Float64("weight", 1, "Relative weight")
 		f.String("priority", "normal", "high, normal or low")
 		f.String("due", "", "Deadline (YYYY-MM-DD)")
@@ -226,6 +253,9 @@ func (a *App) commands() *cobra.Command {
 		now := time.Now().UTC()
 		t.Deleted = &now
 		t.Lease = nil
+		if parent := p.task(t.Parent); parent != nil && len(p.children(parent.ID)) == 0 && parent.State == "done" {
+			parent.State, parent.Completed = "ready", nil
+		}
 		return a.change(p, "Removed "+t.ID, t)
 	}).Flags().Bool("yes", false, "Confirm removal")
 	a.plannerCommands(root)
@@ -244,6 +274,9 @@ func (a *App) commands() *cobra.Command {
 	a.plusViewCommands(root)
 	a.gitStateAndTemplateCommands(root)
 	a.snapshotCommands(root)
+	a.bundleCommands(root)
+	a.portfolioCommands(root)
+	a.orchestrationCommands(root)
 	add(root, "backup FILE", "Create a consistent backup of all local projects", 1, func(c *cobra.Command, args []string) error {
 		if e := a.backup(args[0]); e != nil {
 			return e
@@ -294,6 +327,12 @@ func (a *App) edit(p *Project, c *cobra.Command, args []string) error {
 			*d, _ = f.GetString(k)
 		}
 	}
+	if f.Changed("hours") {
+		t.Hours, _ = f.GetFloat64("hours")
+	}
+	if f.Changed("sprint") {
+		t.Sprint, _ = f.GetString("sprint")
+	}
 	if f.Changed("weight") {
 		t.Weight, _ = f.GetFloat64("weight")
 	}
@@ -333,11 +372,6 @@ func (a *App) edit(p *Project, c *cobra.Command, args []string) error {
 	}
 	if t.State == "group" && t.Check != "" {
 		return fmt.Errorf("set checks on individual subtasks")
-	}
-	for _, q := range p.Tasks {
-		if q.State == "group" && len(p.children(q.ID)) == 0 {
-			q.State = "ready"
-		}
 	}
 	return a.change(p, t.ID+"  "+t.Title, t)
 }

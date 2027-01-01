@@ -240,6 +240,9 @@ func (a *App) memoryCommands(root *cobra.Command) {
 			help = "Search project memory"
 		}
 		cmd := a.projectCommand(root, use, help, cobra.MaximumNArgs(1), a.memory)
+		if kind == "release" {
+			a.releaseCommands(root, cmd)
+		}
 		f := cmd.Flags()
 		f.String("task", "", "Filter or link to a task")
 		f.Bool("private", false, "Keep local or include private records when listing")

@@ -54,18 +54,18 @@ func (s Snapshot) project() (*Project, error) {
 		seen[t.UID] = true
 	}
 	for _, t := range p.Tasks {
-		if t.Parent != "" && (p.task(t.Parent) == nil || p.task(t.Parent).ID != t.Parent) {
+		if t.Parent != "" && (p.taskRecord(t.Parent) == nil || p.taskRecord(t.Parent).ID != t.Parent) {
 			return nil, fmt.Errorf("bad parent for %s", t.ID)
 		}
 		// Bound nesting in untrusted input before walking the graph.
-		for n, u := 0, t; u != nil; u, n = p.task(u.Parent), n+1 {
+		for n, u := 0, t; u != nil; u, n = p.taskRecord(u.Parent), n+1 {
 			if n > 256 {
 				return nil, fmt.Errorf("cyclic or excessive nesting")
 			}
 		}
 	}
 	for _, e := range p.Entries {
-		if e.Private || e.Kind == "journal" || !slices.Contains(kinds, e.Kind) || uuid.Validate(e.ID) != nil || seen[e.ID] || e.Task != "" && p.task(e.Task) == nil {
+		if e.Private || e.Kind == "journal" || !slices.Contains(kinds, e.Kind) || uuid.Validate(e.ID) != nil || seen[e.ID] || e.Task != "" && p.taskRecord(e.Task) == nil {
 			return nil, fmt.Errorf("invalid or private memory entry")
 		}
 		seen[e.ID] = true

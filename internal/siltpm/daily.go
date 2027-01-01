@@ -216,7 +216,7 @@ func (p *Project) stats(now time.Time, days int) Stats {
 	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, 1-days)
 	s := Stats{Since: start.Format(time.DateOnly)}
 	for _, t := range p.Tasks {
-		if t.Completed != nil && !t.Completed.Before(start) && !t.Completed.After(now) {
+		if t.Deleted == nil && t.Completed != nil && !t.Completed.Before(start) && !t.Completed.After(now) {
 			if len(p.children(t.ID)) == 0 {
 				s.Tasks++
 			}

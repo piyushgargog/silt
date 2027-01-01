@@ -84,6 +84,7 @@ func (p *Project) prompt(t *Task, include bool) (string, error) {
 	if b.Task != nil {
 		copy := *b.Task.Task
 		copy.Lease = nil
+		copy.Check = ""
 		b.Task.Task = &copy
 	}
 	data, e := json.Marshal(b)
@@ -92,8 +93,9 @@ func (p *Project) prompt(t *Task, include bool) (string, error) {
 
 type outcome struct{ Task, Run, State, Error string }
 type work struct {
-	run    *Run
-	prompt string
+	run      *Run
+	prompt   string
+	provider adapter
 }
 
 func (a *App) batch(ctx context.Context, p *Project, ids []string, provider adapter, name string, jobs int, limit time.Duration, include bool) ([]outcome, error) {
@@ -110,7 +112,7 @@ func (a *App) batch(ctx context.Context, p *Project, ids []string, provider adap
 		if t == nil || t.Deleted != nil {
 			return nil, fail(3, "unknown task %s", id)
 		}
-		if p.status(t) != "ready" || t.Run != "" || len(p.children(t.ID)) != 0 {
+		if (p.status(t) != "ready" && !(provider == nil && p.status(t) == "failed")) || t.Run != "" || len(p.children(t.ID)) != 0 {
 			return nil, fail(4, "%s is not ready", t.ID)
 		}
 		prompt, e := p.prompt(t, include)
@@ -118,11 +120,23 @@ func (a *App) batch(ctx context.Context, p *Project, ids []string, provider adap
 			return nil, e
 		}
 		r := &Run{ID: uuid.NewString(), Task: t.ID, State: "running", Agent: name, Started: time.Now()}
+		worker := provider
+		if worker == nil {
+			r.Managed = true
+			r.Deadline = r.Started.Add(limit + time.Minute)
+			if agent := p.Policy.Routes[t.UID]; agent != "" {
+				r.Agent = agent
+			}
+			worker, e = pickAgent(r.Agent)
+			if e != nil {
+				return nil, e
+			}
+		}
 		t.Run = r.ID
 		t.State = "running"
 		t.Lease = nil
 		runs = append(runs, r)
-		items = append(items, work{r, prompt})
+		items = append(items, work{r, prompt, worker})
 	}
 	// Reserve all requested tasks atomically before starting any subprocess.
 	if p.Remote != nil {
@@ -180,7 +194,7 @@ func (a *App) batch(ctx context.Context, p *Project, ids []string, provider adap
 					continue
 				}
 				child, stop := context.WithTimeout(ctx, limit)
-				value, err := provider.Propose(child, item.prompt, nil)
+				value, err := item.provider.Propose(child, item.prompt, nil)
 				stop()
 				done <- response{i, value, err}
 			}

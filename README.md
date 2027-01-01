@@ -77,6 +77,95 @@ siltpm -p "Learn Go" add "Read about interfaces" --tag reading
 siltpm -p "Learn Go" status --json
 ```
 
+### Everyday snapshots and recovery
+
+See the [capability audit](docs/capability-audit.md) for tested workflows
+and known limits. Use [snapshot tags](docs/vcs.md#snapshot-tags) to name
+saved versions and exchange them with a Silt remote.
+
+Use `siltpm snap status` and `siltpm snap diff` to review work. Save a
+checkpoint with `siltpm snap save "message" --task T1`. Inspect its history
+with `siltpm snap log --task T1` and verify local objects with `siltpm snap fsck`.
+
+For a configured Silt remote, `siltpm snap pull origin main --no-apply`
+downloads objects without advancing the active lane or replacing files.
+Run the same command without `--no-apply` to update the checkout. An inactive
+lane can advance without touching the current checkout. Pull checks local
+changes before and after transfer, even with `--force`. Save edits on a
+separate lane before retrying. The checkout validates target paths and
+changed objects before removing files.
+
+Silt records a local recovery journal before applying a snapshot during
+`snap switch`, `snap pull`, `snap merge` or `snap restore`. A failed write
+triggers rollback. If the process stops midway, inspect the pending changes
+with `siltpm snap recover --json` and run `siltpm snap recover --yes` to
+roll back. Recovery checks each affected path first. If another edit is
+detected, preserve it separately and resolve that path before retrying.
+Keep the local `.siltpm` directory intact until recovery finishes.
+Git operations use Git's checkout machinery and separate safety snapshots.
+
+Use `--sparse docs/` to fetch one subtree or `--full` to expand it again.
+Snapshots inherit excluded paths from the current tip. Missing blobs still
+need to be fetched before a full offline restore.
+
+### Work with Git
+
+Use an existing Git installation and configured credentials. Clone into a new
+directory to create a linked Silt project and its first local snapshot.
+For an existing checkout, run `siltpm init` once at the repository root.
+
+```powershell
+siltpm git clone https://github.com/OWNER/REPO.git work --branch main
+cd work
+siltpm git fetch               # refresh remote refs, leave files alone
+siltpm git pull                # fast-forward the current Git branch
+siltpm git push                # send existing commits on this branch
+siltpm git sync --json         # pull if behind, push if ahead
+```
+
+These commands use the same branch name on `origin`. Select another configured
+remote with `--remote NAME`. Push a new branch once before using sync.
+Push and sync never stage or commit edits. Use `siltpm snap publish "message"`
+to create and publish a milestone. For Silt snapshot remotes use `snap push`
+and `snap pull`.
+
+Before changing files, pull and sync check for local changes and save a
+recovery snapshot. A successful fast-forward saves the updated checkout too.
+With `--json`, the IDs are in `data.safety_snapshot` and `data.snapshot`.
+If local edits block an update or histories diverge, the command exits with
+code 4. Commit or stash edits, or reconcile diverged history in Git, then retry.
+
+Use `siltpm snap git-status --json` to compare the last Git snapshot trailer
+with the active Silt tip. Check `git_dirty` separately for uncommitted work.
+`siltpm snap publish "message" --branch release/test` publishes the current
+Git HEAD to the named remote branch. Silt rejects detached HEAD and tracked
+`.siltpm` metadata. Import a commit with `siltpm snap from-git HEAD`.
+Imports and patches preserve Git symlinks (120000) and submodule commit
+pins (160000). Silt records the link text without copying the target.
+Checkout requires OS symlink support and rejects absolute targets, paths
+outside the project and links directly into reserved metadata.
+
+An uninitialized submodule is represented by an empty directory and its
+pin. Silt neither downloads submodules nor updates a populated submodule
+to another commit. Reconcile that checkout separately before switching
+pins. Save changes inside the nested repository independently.
+
+Export a patch with `siltpm snap patch FROM TO --out change.patch`. Text
+patches preserve line endings and empty files. Binary patches include both
+directions and use Git's default SHA-1 object format. Silt stores blobs
+with SHA-256.
+
+### Removing tasks
+
+Use `complete` after finishing active work. To close a project with open
+tasks, resolve any claims or runs first and use `complete --allow-open`.
+Inactive projects stay out of `next` and `ready`. Run `reopen` to resume work.
+
+`siltpm remove T2 --yes` keeps a historical record for sync and project
+memory. Removed tasks stay out of reports, templates and agent status counts.
+Remove live dependents or clear their prerequisites first. Removing the
+last child reopens a parent whose completion was derived from its children.
+
 ### Delegate work to an AI agent (default: Claude Code OAuth)
 
 ```powershell

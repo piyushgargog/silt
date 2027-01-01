@@ -80,6 +80,9 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 		if sourceLane == cur {
 			return fail(2, "cannot merge lane %q into itself", cur)
 		}
+		if err := noPendingMerge(root); err != nil {
+			return err
+		}
 		theirs, err := vcsLoadSnapshot(root, sourceLane)
 		if err != nil {
 			return err
@@ -166,6 +169,9 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 				}
 				continue
 			}
+			if ours.Modes[rel] >= gitSymlink || theirs.Modes[rel] >= gitSymlink || baseModes[rel] >= gitSymlink {
+				return fail(4, "conflicting link or submodule at %s, reconcile manually", rel)
+			}
 			var bBytes []byte
 			if inB {
 				bBytes, _ = vcsReadBlob(root, bh)
@@ -189,19 +195,21 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 			mergedTree[rel] = mh
 			pickMode(rel, false)
 		}
-		if err = vcsApplyTreeWithModes(root, mergedTree, mergedModes); err != nil {
+		if err = checkout(root, vcsFilterTreeSparse(mergedTree, vcsLoadSparse(root)), mergedModes, func() error {
+			if len(conflicts) > 0 {
+				return writePending(root, pendingMerge{cur, ours.ID, theirs.ID, conflicts})
+			}
+			var e error
+			mergeSnap, e = vcsSaveSnapshotObj(root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", sourceLane, cur), mergedTree, mergedModes)
+			return e
+		}); err != nil {
 			return err
 		}
 		if len(conflicts) > 0 {
 			vcsAppendOp(root, vcsOp{Action: "merge-conflict", Branch: cur, SnapID: theirs.ID, Details: strings.Join(conflicts, ",")})
 			return fail(4, "merge conflict in %d file(s): %s (resolve conflict markers and run siltpm snap save)", len(conflicts), strings.Join(conflicts, ", "))
 		}
-		ms, err := vcsSaveSnapshotObj(root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", sourceLane, cur), mergedTree, mergedModes)
-		if err != nil {
-			return err
-		}
-		vcsAppendOp(root, vcsOp{Action: "merge", Branch: cur, SnapID: ms.ID, Details: "merged " + sourceLane})
-		mergeSnap = ms
+		vcsAppendOp(root, vcsOp{Action: "merge", Branch: cur, SnapID: mergeSnap.ID, Details: "merged " + sourceLane})
 		return nil
 	})
 	return mergeSnap, conflicts, err
@@ -317,7 +325,7 @@ Task: %s`, promptText)
 		_ = a.finishRun(p.ID, r, "", err)
 		return err
 	}
-	diffRes, err := vcsBuildPatch(p.Root, baseSnap.Tree, newTree, laneSnap.ID)
+	diffRes, err := vcsBuildPatch(p.Root, baseSnap.Tree, newTree, baseSnap.Modes, laneSnap.Modes)
 	if err != nil {
 		_ = a.finishRun(p.ID, r, "", err)
 		return err

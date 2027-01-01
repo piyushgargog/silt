@@ -91,6 +91,19 @@ func TestVCSServerStreamingAndDiff(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct {
+		tip, expect string
+		want        int
+	}{
+		{"s1", "s2", 412}, {"s1", "", 200}, {"s2", "", 412}, {"s2", "s1", 200}, {"s1", "s1", 412},
+	} {
+		body, _ := json.Marshal(map[string]string{"snap_id": tc.tip, "expect": tc.expect})
+		res = doAuth("PUT", base+"/refs/main", body)
+		res.Body.Close()
+		if res.StatusCode != tc.want {
+			t.Fatalf("ref update %+v got %d", tc, res.StatusCode)
+		}
+	}
 	// Selective tree endpoint: prefix=src/ returns only src/* files.
 	res = doAuth("GET", base+"/snapshots/s2/tree?prefix=src/", nil)
 	defer res.Body.Close()

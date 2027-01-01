@@ -2,6 +2,7 @@ package siltpm
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 func (h endpoint) vcsURL(projectID, rel string) string {
@@ -60,6 +60,22 @@ func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 	if remoteTip != "" && remoteTip != tipID && !force && !vcsIsAncestor(root, remoteTip, tipID) {
 		return vcsSnapshot{}, 0, 0, fail(4, "non-fast-forward remote ref %s=%s; pull first or pass --force", branch, remoteTip)
 	}
+	tipSnap, snaps, blobs, err := uploadHistory(root, projectID, h, tipID, remoteTip)
+	if err != nil {
+		return tipSnap, snaps, blobs, err
+	}
+	refBody, _ := json.Marshal(map[string]string{"snap_id": tipID, "expect": remoteTip})
+	sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "refs/"+branch), "application/json", refBody)
+	if err != nil {
+		return tipSnap, snaps, blobs, err
+	}
+	if sc != 200 {
+		return tipSnap, snaps, blobs, fail(4, "remote ref update failed (%d)", sc)
+	}
+	return tipSnap, snaps, blobs, nil
+}
+
+func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) (vcsSnapshot, int, int, error) {
 	seen := map[string]bool{}
 	queue := []string{tipID}
 	snaps, blobs := 0, 0
@@ -79,6 +95,9 @@ func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 			tipSnap = snap
 		}
 		for _, hash := range snap.Tree {
+			if _, e := hex.DecodeString(hash); len(hash) != 64 || e != nil {
+				return tipSnap, snaps, blobs, fail(7, "invalid blob ID")
+			}
 			raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:]))
 			if err != nil {
 				return vcsSnapshot{}, snaps, blobs, err
@@ -106,14 +125,6 @@ func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 	if tipSnap.ID == "" {
 		tipSnap, _ = vcsLoadSnapshot(root, tipID)
 	}
-	refBody, _ := json.Marshal(map[string]string{"snap_id": tipID, "expect": remoteTip})
-	sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "refs/"+branch), "application/json", refBody)
-	if err != nil {
-		return tipSnap, snaps, blobs, err
-	}
-	if sc != 200 {
-		return tipSnap, snaps, blobs, fail(4, "remote ref update failed (%d)", sc)
-	}
 	return tipSnap, snaps, blobs, nil
 }
 
@@ -137,8 +148,20 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool, sparse 
 	if err = json.Unmarshal(data, &ref); err != nil || ref.SnapID == "" {
 		return vcsSnapshot{}, 0, 0, fmt.Errorf("invalid remote ref response")
 	}
+	tipSnap, snaps, blobs, err := fetchHistory(root, projectID, h, ref.SnapID, sparse)
+	if err != nil {
+		return tipSnap, snaps, blobs, err
+	}
+	localTip := vcsBranchTip(root, branch)
+	if localTip != "" && localTip != ref.SnapID && !force && !vcsIsAncestor(root, localTip, ref.SnapID) {
+		return tipSnap, snaps, blobs, fail(4, "non-fast-forward pull on %s (local=%s remote=%s); pass --force", branch, localTip, ref.SnapID)
+	}
+	return tipSnap, snaps, blobs, nil
+}
+func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []string) (vcsSnapshot, int, int, error) {
+	var err error
 	seen := map[string]bool{}
-	queue := []string{ref.SnapID}
+	queue := []string{tipID}
 	snaps, blobs := 0, 0
 	var tipSnap vcsSnapshot
 	for len(queue) > 0 {
@@ -148,29 +171,36 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool, sparse 
 			continue
 		}
 		seen[cur] = true
+		if !filepath.IsLocal(cur) || filepath.Base(cur) != cur || cur == "." {
+			return tipSnap, snaps, blobs, fail(7, "invalid remote snapshot ID")
+		}
 		dstSnap := filepath.Join(vcsDir(root), "snapshots", cur+".json")
 		var snap vcsSnapshot
-		if raw, err := os.ReadFile(dstSnap); err == nil && json.Unmarshal(raw, &snap) == nil {
-			if cur == ref.SnapID {
-				tipSnap = snap
+		// A cached manifest may come from a narrower sparse checkout. Walk
+		// every selected object even when no manifest needs downloading.
+		sraw, readErr := os.ReadFile(dstSnap)
+		cached := readErr == nil && json.Unmarshal(sraw, &snap) == nil && snap.ID == cur
+		if !cached {
+			sc, raw, e := h.vcsDo("GET", h.vcsURL(projectID, "snapshots/"+cur), "", nil)
+			if e != nil {
+				return tipSnap, snaps, blobs, e
 			}
-			queue = append(queue, snap.allParents()...)
-			continue
+			if sc != 200 {
+				return tipSnap, snaps, blobs, fail(5, "snapshot fetch %s failed (%d)", cur, sc)
+			}
+			sraw = raw
+			snap = vcsSnapshot{}
+			if json.Unmarshal(sraw, &snap) != nil || snap.ID != cur {
+				return tipSnap, snaps, blobs, fail(7, "invalid remote snapshot %s", cur)
+			}
 		}
-		sc, sraw, err := h.vcsDo("GET", h.vcsURL(projectID, "snapshots/"+cur), "", nil)
-		if err != nil {
-			return tipSnap, snaps, blobs, err
-		}
-		if sc != 200 {
-			return tipSnap, snaps, blobs, fail(5, "snapshot fetch %s failed (%d)", cur, sc)
-		}
-		if err = json.Unmarshal(sraw, &snap); err != nil {
-			return tipSnap, snaps, blobs, err
-		}
-		if cur == ref.SnapID {
+		if cur == tipID {
 			tipSnap = snap
 		}
 		for rel, hash := range snap.Tree {
+			if _, e := hex.DecodeString(hash); len(hash) != 64 || e != nil {
+				return tipSnap, snaps, blobs, fail(7, "invalid blob ID in snapshot %s", cur)
+			}
 			if !vcsMatchesSparse(rel, sparse) {
 				continue
 			}
@@ -193,20 +223,14 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool, sparse 
 			}
 			blobs++
 		}
-		if err = vcsWriteAtomic(dstSnap, sraw, 0600); err != nil {
-			return tipSnap, snaps, blobs, err
+		if !cached {
+			if err = vcsWriteAtomic(dstSnap, sraw, 0600); err != nil {
+				return tipSnap, snaps, blobs, err
+			}
+			snaps++
 		}
-		snaps++
 		queue = append(queue, snap.allParents()...)
 	}
-	localTip := vcsBranchTip(root, branch)
-	if localTip != "" && localTip != ref.SnapID && !force && !vcsIsAncestor(root, localTip, ref.SnapID) {
-		return tipSnap, snaps, blobs, fail(4, "non-fast-forward pull on %s (local=%s remote=%s); pass --force", branch, localTip, ref.SnapID)
-	}
-	if err = vcsSetBranchTip(root, branch, ref.SnapID); err != nil {
-		return tipSnap, snaps, blobs, err
-	}
-	_ = strings.TrimSpace
 	return tipSnap, snaps, blobs, nil
 }
 

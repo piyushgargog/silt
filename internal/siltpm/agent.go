@@ -21,9 +21,11 @@ import (
 
 // A provider proposes data. It never chooses which host file to write.
 type Run struct {
-	Proof                                              string `json:",omitempty"`
-	Lane                                               string `json:",omitempty"`
-	BaseSnap                                           string `json:",omitempty"`
+	Managed                                            bool      `json:",omitempty"`
+	Deadline                                           time.Time `json:",omitempty"`
+	Proof                                              string    `json:",omitempty"`
+	Lane                                               string    `json:",omitempty"`
+	BaseSnap                                           string    `json:",omitempty"`
 	ID, Task, State, File, Base, Output, Detail, Agent string
 	Started                                            time.Time
 }
@@ -313,6 +315,9 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		return fail(3, "unknown task %s", args[0])
 	}
 	op := c.Name()
+	if p.State != "active" && (op == "start" || op == "done" || op == "approve" || op == "verify" || op == "undo") {
+		return fail(4, "project is %s, run siltpm reopen first", p.State)
+	}
 	if op == "review" {
 		r, e := a.run(p, t)
 		if e != nil {
@@ -320,9 +325,6 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		}
 		r.Proof = ""
 		return a.out(r, "%s · %s · %s\n%s\n%s", t.ID, r.State, r.File, r.Output, r.Detail)
-	}
-	if t.Deleted != nil {
-		return fail(3, "task %s was removed", t.ID)
 	}
 	if e := t.writable(a.token); e != nil {
 		return e
@@ -355,7 +357,7 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		t.Completed = nil
 		p.rollup()
 		for _, d := range p.Tasks {
-			if d.State == "done" && p.blocked(d) != "" {
+			if d.Deleted == nil && d.State == "done" && p.blocked(d) != "" {
 				return fail(4, "reopen dependent %s first", d.ID)
 			}
 		}

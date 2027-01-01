@@ -12,7 +12,9 @@ Silt includes a content-addressed snapshot VCS stored inside `.siltpm/vcs/`. It 
 ```text
 .siltpm/vcs/
 ├── HEAD              # active lane name (default: main)
-├── .lock             # exclusive lock file (stale recovery after 30s)
+├── operation.lock    # OS lock released on process exit
+├── checkout.json     # present during checkout or pending recovery
+├── tags.json         # tag names, snapshot IDs and optional annotations
 ├── oplog.jsonl       # append-only log of save/branch/switch/merge/restore/amend/squash/push/pull/gc
 ├── remotes.json      # directory/shared-drive remote mappings
 ├── objects/ab/cdef…  # gzip-compressed blobs addressed by uncompressed SHA-256 (up to 50 MiB)
@@ -60,6 +62,32 @@ Whenever a project has a linked directory, Silt automatically captures recovery 
 - `siltpm approve` (`before approve T1` and `approved T1`)
 
 Find them anytime with `siltpm snap log --task T1`. By default `siltpm snap log` walks the current lane's DAG ancestry (so pre-`amend` and pre-`squash` snapshots stay out of your way); pass `--all` to inspect every immutable snapshot object in the store.
+
+## Snapshot tags
+
+```powershell
+siltpm snap tag v1.0.0 -m "First release"
+siltpm snap tag candidate agent/T1
+siltpm snap tag --list --json
+siltpm snap diff v1.0.0 candidate
+siltpm snap patch v1.0.0 candidate --out changes.patch
+siltpm snap restore v1.0.0 --yes
+siltpm snap push origin --tags
+siltpm snap pull origin --tags
+siltpm snap tag -d candidate
+```
+
+The default target is the last saved snapshot on the active lane. Unsaved
+edits are excluded. An explicit target can be a snapshot ID, lane or tag.
+Amending or squashing a lane leaves existing tags pinned to their original
+snapshots. Use `-f` to replace a local tag. Deleting a local tag keeps history.
+
+With `--tags`, only tags and their history are exchanged. The command leaves
+lane tips and the checkout unchanged. Repeated transfers skip identical tags.
+Incompatible definitions fail with exit code 4. Deletions stay local, so
+pulling tags again can restore a tag that still exists on the remote.
+HTTPS requires an updated `siltpmd`. Silt tags do not publish Git tags
+or trigger GitHub Releases.
 
 ## History shaping (big milestone style)
 

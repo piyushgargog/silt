@@ -20,6 +20,7 @@ const maxVCSPayload = 16 << 20 // 16 MiB per blob/snapshot
 
 func (s Server) initVCS() error {
 	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS vcs_tags (project TEXT NOT NULL,name TEXT NOT NULL,snap_id TEXT NOT NULL,message TEXT NOT NULL,PRIMARY KEY(project,name))`,
 		`CREATE TABLE IF NOT EXISTS vcs_blobs (
  project TEXT NOT NULL, hash TEXT NOT NULL, body TEXT NOT NULL,
  PRIMARY KEY(project, hash))`,
@@ -41,6 +42,8 @@ func (s Server) vcsRoute(w http.ResponseWriter, r *http.Request, id, role string
 	prefix := "/v1/projects/" + id + "/vcs/"
 	rest := strings.TrimPrefix(r.URL.Path, prefix)
 	switch {
+	case rest == "tags":
+		s.vcsTags(w, r, id, role)
 	case strings.HasPrefix(rest, "blobs/"):
 		s.vcsBlob(w, r, id, strings.TrimPrefix(rest, "blobs/"), role)
 	case strings.HasPrefix(rest, "snapshots/"):
@@ -223,15 +226,22 @@ func (s Server) vcsRef(w http.ResponseWriter, r *http.Request, id, branch, role 
 		http.Error(w, "snapshot must be uploaded before ref update", 409)
 		return
 	}
-	var cur string
-	err := s.DB.QueryRowContext(ctx, "SELECT snap_id FROM vcs_refs WHERE project=$1 AND branch=$2", id, branch).Scan(&cur)
-	if err == nil && req.Expect != "" && cur != req.Expect {
-		http.Error(w, "remote ref moved", 412)
-		return
-	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO vcs_refs(project,branch,snap_id,updated) VALUES ($1,$2,$3,$4)
- ON CONFLICT(project,branch) DO UPDATE SET snap_id=excluded.snap_id,updated=excluded.updated`, id, branch, req.SnapID, now)
+	var result sql.Result
+	var err error
+	if req.Expect == "" {
+		result, err = s.DB.ExecContext(ctx, `INSERT INTO vcs_refs(project,branch,snap_id,updated) VALUES ($1,$2,$3,$4) ON CONFLICT(project,branch) DO NOTHING`, id, branch, req.SnapID, now)
+	} else {
+		result, err = s.DB.ExecContext(ctx, `UPDATE vcs_refs SET snap_id=$1,updated=$2 WHERE project=$3 AND branch=$4 AND snap_id=$5`, req.SnapID, now, id, branch, req.Expect)
+	}
+	if err == nil {
+		var n int64
+		n, err = result.RowsAffected()
+		if err == nil && n != 1 {
+			http.Error(w, "remote ref moved", 412)
+			return
+		}
+	}
 	if err != nil {
 		http.Error(w, "storage error", 500)
 		return
