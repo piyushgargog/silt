@@ -83,7 +83,18 @@ func (h endpoint) call(id string, rev int64, put *Snapshot) (Snapshot, int64, er
 	}
 	return s, v, nil
 }
-func (a *App) synchronize(p *Project, h endpoint, publish, preview bool, take string, expected int64) error {
+func (a *App) synchronize(p *Project, h endpoint, publish, preview bool, take string, expected int64, picks ...string) error {
+	choices := map[string]string{}
+	for _, pick := range picks {
+		field, side, ok := strings.Cut(pick, "=")
+		if !ok || field == "" || choices[field] != "" || (side != "local" && side != "remote") {
+			return fail(2, "expected unique --field T1.Title=local or remote")
+		}
+		choices[field] = side
+	}
+	if p.Remote == nil && (len(picks) > 0 || take != "") {
+		return fail(4, "no team revision to resolve")
+	}
 	for _, t := range p.Tasks {
 		if t.held() || t.Run != "" && t.State != "done" {
 			return fail(4, "finish or release local work on %s before syncing", t.ID)
@@ -127,15 +138,24 @@ func (a *App) synchronize(p *Project, h endpoint, publish, preview bool, take st
 	if rev < p.Remote.Revision {
 		return fail(4, "remote history moved backwards")
 	}
-	if take != "" && (expected != rev || !slices.Contains([]string{"local", "remote"}, take)) {
+	if (take != "" || len(picks) > 0) && (expected != rev || !slices.Contains([]string{"", "local", "remote"}, take)) {
 		return fail(4, "choose --take local or remote and specify current --revision %d", rev)
 	}
-	plan := mergePlan{take: take}
+	plan := mergePlan{take: take, choices: choices}
 	merged, e := plan.merge(p.Remote.Base, local, remote)
 	if e != nil {
 		return e
 	}
-	if len(plan.conflicts) > 0 && take == "" {
+	for field := range choices {
+		if !slices.ContainsFunc(plan.conflicts, func(d Difference) bool { return d.Field == field }) {
+			return fail(4, "no conflict for %s at revision %d", field, rev)
+		}
+	}
+	if preview && len(plan.conflicts) > 0 {
+		b, _ := json.MarshalIndent(plan.conflicts, "", "  ")
+		return a.out(map[string]any{"revision": rev, "conflicts": plan.conflicts, "merged": merged}, "Revision %d\n%s", rev, b)
+	}
+	if slices.ContainsFunc(plan.conflicts, func(d Difference) bool { return plan.choice(d.Field) == "" }) {
 		b, _ := json.MarshalIndent(plan.conflicts, "", "  ")
 		return fail(4, "conflict at remote revision %d. Resolve with siltpm resolve --revision %d --take local|remote\n%s", rev, rev, b)
 	}
@@ -182,6 +202,8 @@ func (a *App) synchronize(p *Project, h endpoint, publish, preview bool, take st
 	next.Repos = p.Repos
 	next.Sessions = p.Sessions
 	next.Routines = p.Routines
+	next.Policy = p.Policy
+	next.external = p.external
 	for _, entry := range p.Entries {
 		if entry.Private {
 			next.Entries = append(next.Entries, entry)
@@ -230,15 +252,17 @@ func (a *App) syncCommands(root *cobra.Command) {
 			preview, _ := c.Flags().GetBool("dry-run")
 			take, _ := c.Flags().GetString("take")
 			rev, _ := c.Flags().GetInt64("revision")
-			if c.Name() == "resolve" && take == "" {
+			picks, _ := c.Flags().GetStringArray("field")
+			if c.Name() == "resolve" && take == "" && len(picks) == 0 {
 				return fmt.Errorf("specify --take local|remote and --revision")
 			}
-			return a.synchronize(p, h, publish, preview, take, rev)
+			return a.synchronize(p, h, publish, preview, take, rev, picks...)
 		})
 		c.Flags().Bool("dry-run", false, "Preview only")
 		if name == "sync" {
 			c.Flags().Bool("publish", false, "Create a shared project with all nonprivate entries")
 		} else {
+			c.Flags().StringArray("field", nil, "Resolve a conflict, e.g. T1.Title=remote (repeatable)")
 			c.Flags().String("take", "", "Resolve conflicting fields with local or remote values")
 			c.Flags().Int64("revision", 0, "Remote revision inspected")
 		}

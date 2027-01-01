@@ -37,7 +37,7 @@ func (a *App) dashboard(all bool) error {
 			}
 		}
 		for _, t := range p.Tasks {
-			if t.Completed != nil && !t.Completed.Before(start) {
+			if t.Deleted == nil && t.Completed != nil && !t.Completed.Before(start) {
 				if len(p.children(t.ID)) == 0 {
 					d.Completed++
 				}

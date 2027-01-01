@@ -144,6 +144,9 @@ func (a *App) bridge(id string, write bool) *mcp.Server {
 			if name == "status" {
 				counts := map[string]int{}
 				for _, t := range p.Tasks {
+					if t.Deleted != nil {
+						continue
+					}
 					counts[p.status(t)]++
 				}
 				return nil, map[string]any{"id": p.ID, "project": p.Name, "revision": p.Revision, "counts": counts, "progress": p.progress()}, nil

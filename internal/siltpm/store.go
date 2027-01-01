@@ -17,6 +17,7 @@ type App struct {
 	db                 *sql.DB
 	home, cwd, project string
 	machine            bool
+	quiet              bool
 }
 type problem struct {
 	Code    int
@@ -92,6 +93,7 @@ func (a *App) projects() ([]*Project, error) {
 		}
 		ps = append(ps, &p)
 	}
+	attachDependencies(ps)
 	return ps, rows.Err()
 }
 func (a *App) resolve() (*Project, error) {
@@ -145,7 +147,7 @@ func (a *App) saveBatch(p *Project, summary string, runs []*Run) error {
 	}
 	p.rollup()
 	for _, task := range p.Tasks {
-		if task.State == "done" && p.blocked(task) != "" {
+		if task.Deleted == nil && task.State == "done" && p.blocked(task) != "" {
 			return fail(4, "change would block completed task %s, reopen it first", task.ID)
 		}
 	}
@@ -186,6 +188,9 @@ func (a *App) saveBatch(p *Project, summary string, runs []*Run) error {
 		if _, e = tx.Exec("INSERT INTO runs VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE project=excluded.project", r.ID, p.ID, r.Task, string(b)); e != nil {
 			return e
 		}
+	}
+	if e = validatePortfolio(tx); e != nil {
+		return e
 	}
 	if _, e = tx.Exec("INSERT INTO events(project,at,summary) VALUES(?,?,?)", p.ID, p.Updated.Format(time.RFC3339), summary); e != nil {
 		return e

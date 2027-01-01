@@ -3,6 +3,7 @@ package siltpm
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ func gitExec(dir string, timeout time.Duration, args ...string) (string, error) 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
 	var out, diag limitedLog
 	cmd.Stdout = &out
 	cmd.Stderr = &diag
@@ -32,9 +34,63 @@ func gitExec(dir string, timeout time.Duration, args ...string) (string, error) 
 	return strings.TrimSuffix(strings.TrimSuffix(out.String(), "\n"), "\r"), nil
 }
 
-// ensureSiltIgnored prevents .siltpm/ local VCS objects from ever leaking into Git commits.
+func gitStageProject(root string) error {
+	if _, err := gitRead(root, "check-ignore", "--quiet", "--", ".siltpm/project.json"); err != nil {
+		return fail(4, "ensure .siltpm/ is ignored before staging")
+	}
+	if _, err := gitExec(root, 30*time.Second, "add", "-A"); err != nil {
+		return err
+	}
+	// Git ignores empty submodule directories. Stage Silt's checked-out
+	// pins explicitly without initializing a submodule or running a fetch.
+	pins, err := checkoutPins(root)
+	if err != nil {
+		return err
+	}
+	for rel, oid := range pins {
+		if err := vcsCheckPath(root, rel); err != nil {
+			return err
+		}
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if st, e := os.Lstat(full); e != nil || !st.IsDir() {
+			continue
+		}
+		if _, e := os.Lstat(filepath.Join(full, ".git")); e == nil {
+			continue
+		}
+		if !validPin(oid) {
+			return fail(7, "invalid submodule pin at %s", rel)
+		}
+		if _, err := gitExec(root, 30*time.Second, "update-index", "--add", "--cacheinfo", "160000,"+oid+","+rel); err != nil {
+			return err
+		}
+	}
+	return checkSiltIndex(root)
+}
+
 func ensureSiltIgnored(root string) error {
+	if err := checkSiltIndex(root); err != nil {
+		return err
+	}
+	return ensureSiltIgnoreRule(root)
+}
+
+func checkSiltIndex(root string) error {
+	tracked, err := gitRead(root, "ls-files", "--", ":(icase).siltpm")
+	if err != nil {
+		return err
+	}
+	if tracked != "" {
+		return fail(4, "remove tracked .siltpm metadata from the Git index before committing")
+	}
+	return nil
+}
+
+func ensureSiltIgnoreRule(root string) error {
 	path := filepath.Join(root, ".gitignore")
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return fail(4, "expected a regular .gitignore file")
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -72,13 +128,21 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 	if remote == "" {
 		remote = "origin"
 	}
+	cur, err := gitRead(p.Root, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || !strings.HasPrefix(cur, "refs/heads/") {
+		return nil, fail(4, "check out a Git branch before publishing")
+	}
 	if branch == "" {
-		cur, err := gitRead(p.Root, "symbolic-ref", "--quiet", "--short", "HEAD")
-		if err != nil || cur == "" {
-			branch = "main"
-		} else {
-			branch = cur
-		}
+		branch = strings.TrimPrefix(cur, "refs/heads/")
+	}
+	if _, err := gitRead(p.Root, "check-ref-format", "--branch", branch); err != nil {
+		return nil, fail(2, "invalid target branch")
+	}
+	if strings.HasPrefix(remote, "-") {
+		return nil, fail(2, "invalid remote")
+	}
+	if _, err := gitRead(p.Root, "remote", "get-url", remote); err != nil {
+		return nil, fail(3, "unknown Git remote %q", remote)
 	}
 	if dryRun {
 		status, _ := gitRead(p.Root, "status", "--porcelain")
@@ -90,17 +154,14 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 			"changes": status,
 		}, nil
 	}
+	if err := noPendingMerge(p.Root); err != nil {
+		return nil, err
+	}
 	if err := ensureSiltIgnored(p.Root); err != nil {
 		return nil, err
 	}
-	var snap vcsSnapshot
-	if err := vcsWithLock(p.Root, func() error {
-		return vcsCreateSnapshotLocked(p.Root, "", "", "human", "publish: "+msg, &snap)
-	}); err != nil {
-		return nil, err
-	}
 	if !noAdd {
-		if _, err := gitExec(p.Root, 30*time.Second, "add", "-A"); err != nil {
+		if err := gitStageProject(p.Root); err != nil {
 			return nil, err
 		}
 	}
@@ -110,6 +171,32 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 		return nil, err
 	}
 	committed := false
+	var snap vcsSnapshot
+	if err := vcsWithLock(p.Root, func() error {
+		lane, err := vcsHead(p.Root)
+		if err != nil {
+			return err
+		}
+		if err := noPendingMerge(p.Root); err != nil {
+			return err
+		}
+		if tip := vcsBranchTip(p.Root, lane); tip != "" {
+			snap, err = vcsLoadSnapshot(p.Root, tip)
+			if err != nil || staged == "" {
+				return err
+			}
+			tree, modes, err := vcsScanTreeWithModes(p.Root, false)
+			if err != nil {
+				return err
+			}
+			if maps.Equal(tree, snap.Tree) && vcsEqualExec(modes, snap.Modes) {
+				return nil
+			}
+		}
+		return vcsCreateSnapshotLocked(p.Root, lane, "", "human", "publish: "+msg, &snap)
+	}); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(staged) != "" {
 		fullMsg := fmt.Sprintf("%s\n\nSilt-Snapshot: %s (%s)", msg, snap.ID, snap.Branch)
 		if _, err = gitExec(p.Root, 30*time.Second, "commit", "-m", fullMsg); err != nil {
@@ -117,7 +204,7 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 		}
 		committed = true
 	}
-	if _, err = gitExec(p.Root, 2*time.Minute, "push", remote, branch); err != nil {
+	if _, err = gitExec(p.Root, 2*time.Minute, "push", "--no-follow-tags", "--", remote, "HEAD:refs/heads/"+branch); err != nil {
 		return nil, err
 	}
 	sha, _ := gitRead(p.Root, "rev-parse", "--short", "HEAD")

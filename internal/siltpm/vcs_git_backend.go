@@ -25,13 +25,18 @@ func (a *App) vcsGitBackendCommands(grp *cobra.Command) {
 			return fail(3, "directory is not a colocated Git repository")
 		}
 		gitHead, _ := gitRead(p.Root, "rev-parse", "--short", "HEAD")
-		dirtyRaw, _ := gitRead(p.Root, "status", "--porcelain")
-		logMsg, _ := gitRead(p.Root, "log", "-1", "--pretty=%B")
+		dirtyRaw, err := gitRead(p.Root, "status", "--porcelain", "--", ".", ":(exclude).siltpm")
+		if err != nil {
+			return err
+		}
+		logMsg, err := gitRead(p.Root, "log", "-1", "--pretty=%(trailers:key=Silt-Snapshot,valueonly)")
+		if err != nil {
+			return err
+		}
 		trailer := ""
 		for _, line := range strings.Split(logMsg, "\n") {
-			if strings.HasPrefix(line, "Silt-Snapshot:") {
-				trailer = strings.TrimSpace(strings.TrimPrefix(line, "Silt-Snapshot:"))
-				break
+			if fields := strings.Fields(line); len(fields) > 0 {
+				trailer = fields[0]
 			}
 		}
 		siltBranch, _ := vcsHead(p.Root)
@@ -74,6 +79,13 @@ func (a *App) vcsGitBackendCommands(grp *cobra.Command) {
 			return fail(2, "git ls-tree failed: %v", err)
 		}
 		taskID, _ := c.Flags().GetString("task")
+		if taskID != "" {
+			t := p.task(taskID)
+			if t == nil {
+				return fail(3, "unknown task %s", taskID)
+			}
+			taskID = t.ID
+		}
 		var result vcsSnapshot
 		err = vcsWithLock(p.Root, func() error {
 			branch, err := vcsHead(p.Root)
@@ -91,17 +103,26 @@ func (a *App) vcsGitBackendCommands(grp *cobra.Command) {
 					continue
 				}
 				fields := strings.Fields(string(meta))
-				if len(fields) < 3 || fields[1] != "blob" {
-					continue
+				if len(fields) != 3 || (fields[1] != "blob" && fields[0] != "160000") {
+					return fail(4, "unsupported Git entry at %q", pathBytes)
 				}
 				rel := string(pathBytes)
 				if vcsShouldSkip(rel) {
 					continue
 				}
-				showCmd := exec.Command("git", "-C", p.Root, "cat-file", "-p", fields[2])
-				blob, err := showCmd.Output()
-				if err != nil {
-					return fmt.Errorf("git cat-file failed for %s: %w", rel, err)
+				var blob []byte
+				if fields[0] == "160000" {
+					blob = []byte(fields[2])
+					modes[rel] = gitLink
+				} else {
+					showCmd := exec.Command("git", "-C", p.Root, "cat-file", "blob", fields[2])
+					blob, err = showCmd.Output()
+					if err != nil {
+						return fmt.Errorf("git cat-file failed for %s: %w", rel, err)
+					}
+					if fields[0] == "120000" {
+						modes[rel] = gitSymlink
+					}
 				}
 				if len(blob) > vcsMaxFileSize {
 					return fmt.Errorf("file %s exceeds %d byte limit", rel, vcsMaxFileSize)

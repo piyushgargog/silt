@@ -15,6 +15,9 @@ import (
 func (a *App) vcsCommands(root *cobra.Command) {
 	grp := &cobra.Command{Use: "snap", Short: "Built-in agent-native snapshot VCS (no staging, 3-way merge, safe undo, task-linked lanes)"}
 	root.AddCommand(grp)
+	a.recoveryCommand(grp)
+	a.tagCommand(grp)
+	a.historyCommands(grp)
 
 	saveCmd := a.projectCommand(grp, "save [MESSAGE]", "Snapshot the working tree (gzip-compressed SHA-256 blobs, respects .gitignore/.siltpmignore)", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
@@ -33,7 +36,10 @@ func (a *App) vcsCommands(root *cobra.Command) {
 			}
 			taskID = t.ID
 		}
-		snap, err := vcsCreateSnapshot(p.Root, "", taskID, agent, msg)
+		var snap vcsSnapshot
+		err := vcsWithLock(p.Root, func() error {
+			return saveWithMerge(p.Root, taskID, agent, msg, &snap)
+		})
 		if err != nil {
 			return err
 		}
@@ -59,18 +65,20 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		}
 		tip := vcsBranchTip(p.Root, branch)
 		baseTree := map[string]string{}
+		var baseModes map[string]uint32
 		if tip != "" {
 			s, err := vcsLoadSnapshot(p.Root, tip)
 			if err != nil {
 				return err
 			}
 			baseTree = s.Tree
+			baseModes = s.Modes
 		}
-		curTree, err := vcsScanTree(p.Root, false)
+		curTree, curModes, err := vcsScanTreeWithModes(p.Root, false)
 		if err != nil {
 			return err
 		}
-		d := vcsCompareTrees(baseTree, curTree)
+		d := vcsCompareModes(baseTree, curTree, baseModes, curModes)
 		d.From = tip
 		d.To = "working-tree"
 		tipLabel := tip
@@ -154,16 +162,10 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
-		fromTree, toTree, fromLabel, toLabel, err := vcsResolveDiffTrees(p.Root, args)
+		d, err := vcsResolvePatch(p.Root, args)
 		if err != nil {
 			return err
 		}
-		d, err := vcsBuildPatch(p.Root, fromTree, toTree, toLabel)
-		if err != nil {
-			return err
-		}
-		d.From = fromLabel
-		d.To = toLabel
 		lines := []string{fmt.Sprintf("Diff %s -> %s  (+%d / ~%d / -%d)", d.From, d.To, len(d.Added), len(d.Modified), len(d.Deleted))}
 		if d.Patch != "" {
 			lines = append(lines, strings.TrimRight(d.Patch, "\n"))
@@ -178,16 +180,10 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
-		fromTree, toTree, fromLabel, toLabel, err := vcsResolveDiffTrees(p.Root, args)
+		d, err := vcsResolvePatch(p.Root, args)
 		if err != nil {
 			return err
 		}
-		d, err := vcsBuildPatch(p.Root, fromTree, toTree, toLabel)
-		if err != nil {
-			return err
-		}
-		d.From = fromLabel
-		d.To = toLabel
 		outFile, _ := c.Flags().GetString("out")
 		if outFile != "" {
 			if err = os.WriteFile(outFile, []byte(d.Patch), 0644); err != nil {
@@ -206,74 +202,91 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
-		del, _ := c.Flags().GetBool("delete")
-		forceDel, _ := c.Flags().GetBool("force")
-		cur, _ := vcsHead(p.Root)
-		if del || forceDel {
-			if len(args) != 1 {
-				return fail(2, "supply a lane name to delete")
-			}
-			target := args[0]
-			refPath, err := vcsRefPath(p.Root, target)
-			if err != nil {
-				return err
-			}
-			if target == cur {
-				return fail(4, "cannot delete the active lane %q; switch away first", target)
-			}
-			if target == "main" && !forceDel {
-				return fail(4, "refusing to delete lane %q (pass -D to force)", target)
-			}
-			tip := vcsBranchTip(p.Root, target)
-			if tip == "" {
-				return fail(3, "lane %q not found", target)
-			}
-			headTip := vcsBranchTip(p.Root, cur)
-			if !forceDel && headTip != "" && !vcsIsAncestor(p.Root, tip, headTip) {
-				return fail(4, "lane %q is not merged into %q (pass -D to force delete)", target, cur)
-			}
-			if err := os.Remove(refPath); err != nil {
-				return err
-			}
-			vcsAppendOp(p.Root, vcsOp{Action: "branch-delete", Branch: target, SnapID: tip})
-			return a.out(map[string]any{"deleted": target, "tip": tip}, "Deleted lane %s (was %s)", target, tip)
-		}
-		if len(args) == 0 {
-			branches, err := vcsListBranches(p.Root)
-			if err != nil {
-				return err
-			}
-			if len(branches) == 0 {
-				branches = []string{cur}
-			}
-			var lines []string
-			for _, br := range branches {
-				mark := "  "
-				if br == cur {
-					mark = "* "
+		return vcsWithLock(p.Root, func() error {
+			del, _ := c.Flags().GetBool("delete")
+			if len(args) > 0 {
+				if e := noPendingMerge(p.Root); e != nil {
+					return e
 				}
-				tip := vcsBranchTip(p.Root, br)
+			}
+			forceDel, _ := c.Flags().GetBool("force")
+			cur, _ := vcsHead(p.Root)
+			if del || forceDel {
+				if len(args) != 1 {
+					return fail(2, "supply a lane name to delete")
+				}
+				target := args[0]
+				refPath, err := vcsRefPath(p.Root, target)
+				if err != nil {
+					return err
+				}
+				if target == cur {
+					return fail(4, "cannot delete the active lane %q; switch away first", target)
+				}
+				if target == "main" && !forceDel {
+					return fail(4, "refusing to delete lane %q (pass -D to force)", target)
+				}
+				tip := vcsBranchTip(p.Root, target)
 				if tip == "" {
-					tip = "(empty)"
+					return fail(3, "lane %q not found", target)
 				}
-				lines = append(lines, fmt.Sprintf("%s%-20s %s", mark, br, tip))
+				headTip := vcsBranchTip(p.Root, cur)
+				if !forceDel && headTip != "" && !vcsIsAncestor(p.Root, tip, headTip) {
+					return fail(4, "lane %q is not merged into %q (pass -D to force delete)", target, cur)
+				}
+				if err := os.Remove(refPath); err != nil {
+					return err
+				}
+				vcsAppendOp(p.Root, vcsOp{Action: "branch-delete", Branch: target, SnapID: tip})
+				return a.out(map[string]any{"deleted": target, "tip": tip}, "Deleted lane %s (was %s)", target, tip)
 			}
-			return a.out(map[string]any{"current": cur, "branches": branches}, "%s", strings.Join(lines, "\n"))
-		}
-		name := args[0]
-		if _, err := vcsRefPath(p.Root, name); err != nil {
-			return err
-		}
-		if tip := vcsBranchTip(p.Root, cur); tip != "" && vcsBranchTip(p.Root, name) == "" {
-			if err := vcsSetBranchTip(p.Root, name, tip); err != nil {
+			if len(args) == 0 {
+				branches, err := vcsListBranches(p.Root)
+				if err != nil {
+					return err
+				}
+				if len(branches) == 0 {
+					branches = []string{cur}
+				}
+				var lines []string
+				for _, br := range branches {
+					mark := "  "
+					if br == cur {
+						mark = "* "
+					}
+					tip := vcsBranchTip(p.Root, br)
+					if tip == "" {
+						tip = "(empty)"
+					}
+					lines = append(lines, fmt.Sprintf("%s%-20s %s", mark, br, tip))
+				}
+				return a.out(map[string]any{"current": cur, "branches": branches}, "%s", strings.Join(lines, "\n"))
+			}
+			name := args[0]
+			tags, err := loadTags(p.Root)
+			if err != nil {
 				return err
 			}
-		}
-		if err := os.WriteFile(filepath.Join(vcsDir(p.Root), "HEAD"), []byte(name+"\n"), 0600); err != nil {
-			return err
-		}
-		vcsAppendOp(p.Root, vcsOp{Action: "branch", Branch: name, SnapID: vcsBranchTip(p.Root, name)})
-		return a.out(name, "Switched to lane %s", name)
+			if _, ok := tags[name]; ok {
+				return fail(4, "tag %s already exists", name)
+			}
+			if name == cur || vcsBranchTip(p.Root, name) != "" {
+				return fail(4, "lane %s already exists, use siltpm snap switch %s", name, name)
+			}
+			if _, err := vcsRefPath(p.Root, name); err != nil {
+				return err
+			}
+			if tip := vcsBranchTip(p.Root, cur); tip != "" && vcsBranchTip(p.Root, name) == "" {
+				if err := vcsSetBranchTip(p.Root, name, tip); err != nil {
+					return err
+				}
+			}
+			if err := vcsWriteAtomic(filepath.Join(vcsDir(p.Root), "HEAD"), []byte(name+"\n"), 0600); err != nil {
+				return err
+			}
+			vcsAppendOp(p.Root, vcsOp{Action: "branch", Branch: name, SnapID: vcsBranchTip(p.Root, name)})
+			return a.out(name, "Switched to lane %s", name)
+		})
 	})
 	branchCmd.Flags().BoolP("delete", "d", false, "Delete a merged lane ref")
 	branchCmd.Flags().BoolP("force", "D", false, "Force delete a lane ref even if unmerged")
@@ -285,49 +298,57 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
-		target := args[0]
-		tip := vcsBranchTip(p.Root, target)
-		if tip == "" {
-			return fail(3, "lane %q has no snapshots yet (create with: siltpm snap branch %s)", target, target)
-		}
-		cur, _ := vcsHead(p.Root)
-		if cur != target {
-			curTip := vcsBranchTip(p.Root, cur)
-			needSave := curTip == ""
-			if curTip != "" {
-				curTree, err := vcsScanTree(p.Root, false)
+		return vcsWithLock(p.Root, func() error {
+			target := args[0]
+			tip := vcsBranchTip(p.Root, target)
+			if e := noPendingMerge(p.Root); e != nil {
+				return e
+			}
+			if tip == "" {
+				return fail(3, "lane %q has no snapshots yet (create with: siltpm snap branch %s)", target, target)
+			}
+			cur, _ := vcsHead(p.Root)
+			if cur == target {
+				return a.out(map[string]any{"branch": target, "tip": tip}, "Already on %s", target)
+			}
+			{
+				curTip := vcsBranchTip(p.Root, cur)
+				needSave := curTip == ""
+				if curTip != "" {
+					curTree, curModes, err := vcsScanTreeWithModes(p.Root, false)
+					if err != nil {
+						return err
+					}
+					tipSnap, err := vcsLoadSnapshot(p.Root, curTip)
+					if err != nil {
+						needSave = true
+					} else {
+						d := vcsCompareModes(tipSnap.Tree, curTree, tipSnap.Modes, curModes)
+						needSave = len(d.Added)+len(d.Modified)+len(d.Deleted) > 0
+					}
+				}
+				if needSave {
+					if err := vcsCreateSnapshotLocked(p.Root, cur, "", "auto", "auto-save before switching to "+target, &vcsSnapshot{}); err != nil {
+						return err
+					}
+				}
+			}
+			noRestore, _ := c.Flags().GetBool("no-restore")
+			move := func() error { return vcsWriteAtomic(filepath.Join(vcsDir(p.Root), "HEAD"), []byte(target+"\n"), 0600) }
+			if !noRestore {
+				snap, err := vcsLoadSnapshot(p.Root, tip)
 				if err != nil {
 					return err
 				}
-				tipSnap, err := vcsLoadSnapshot(p.Root, curTip)
-				if err != nil {
-					needSave = true
-				} else {
-					d := vcsCompareTrees(tipSnap.Tree, curTree)
-					needSave = len(d.Added)+len(d.Modified)+len(d.Deleted) > 0
-				}
-			}
-			if needSave {
-				if _, err := vcsCreateSnapshot(p.Root, cur, "", "auto", "auto-save before switching to "+target); err != nil {
+				if err = checkout(p.Root, vcsFilterTreeSparse(snap.Tree, vcsLoadSparse(p.Root)), snap.Modes, move); err != nil {
 					return err
 				}
-			}
-		}
-		noRestore, _ := c.Flags().GetBool("no-restore")
-		if !noRestore {
-			snap, err := vcsLoadSnapshot(p.Root, tip)
-			if err != nil {
+			} else if err := move(); err != nil {
 				return err
 			}
-			if err = vcsApplyTreeWithModes(p.Root, snap.Tree, snap.Modes); err != nil {
-				return err
-			}
-		}
-		if err := os.WriteFile(filepath.Join(vcsDir(p.Root), "HEAD"), []byte(target+"\n"), 0600); err != nil {
-			return err
-		}
-		vcsAppendOp(p.Root, vcsOp{Action: "switch", Branch: target, SnapID: tip})
-		return a.out(map[string]any{"branch": target, "tip": tip}, "Switched to %s (%s)", target, tip)
+			vcsAppendOp(p.Root, vcsOp{Action: "switch", Branch: target, SnapID: tip})
+			return a.out(map[string]any{"branch": target, "tip": tip}, "Switched to %s (%s)", target, tip)
+		})
 	})
 	switchCmd.Flags().Bool("no-restore", false, "Move HEAD without rewriting working tree files")
 
@@ -355,50 +376,42 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if yes, _ := c.Flags().GetBool("yes"); !yes {
 			return fail(5, "pass --yes to restore snapshot %s (a safety snapshot is always saved first)", args[0])
 		}
-		target, err := vcsLoadSnapshot(p.Root, args[0])
-		if err != nil {
-			return err
-		}
-		safety, err := vcsCreateSnapshot(p.Root, "", "", "auto", "safety snapshot before restore to "+target.ID)
-		if err != nil {
-			return err
-		}
-		files, _ := c.Flags().GetStringSlice("file")
-		if len(files) > 0 {
-			for _, f := range files {
-				slash := filepath.ToSlash(filepath.Clean(f))
-				if !filepath.IsLocal(f) {
-					return fmt.Errorf("invalid path %q", f)
-				}
-				h, ok := target.Tree[slash]
-				if !ok {
-					_ = os.Remove(filepath.Join(p.Root, filepath.FromSlash(slash)))
-					continue
-				}
-				data, err := vcsReadBlob(p.Root, h)
+		return vcsWithLock(p.Root, func() error {
+			target, err := vcsLoadSnapshot(p.Root, args[0])
+			if err != nil {
+				return err
+			}
+			var safety vcsSnapshot
+			if err = vcsCreateSnapshotLocked(p.Root, "", "", "auto", "safety snapshot before restore to "+target.ID, &safety); err != nil {
+				return err
+			}
+			files, _ := c.Flags().GetStringSlice("file")
+			tree := vcsFilterTreeSparse(target.Tree, vcsLoadSparse(p.Root))
+			modes := target.Modes
+			if len(files) > 0 {
+				tree, modes, err = vcsDiskTree(p.Root, false)
 				if err != nil {
 					return err
 				}
-				full := filepath.Join(p.Root, filepath.FromSlash(slash))
-				if err = os.MkdirAll(filepath.Dir(full), 0755); err != nil {
-					return err
-				}
-				mode := os.FileMode(0644)
-				if target.Modes != nil && target.Modes[slash] != 0 {
-					mode = os.FileMode(target.Modes[slash])
-				}
-				if err = os.WriteFile(full, data, mode); err != nil {
-					return err
+				for _, f := range files {
+					rel := filepath.ToSlash(filepath.Clean(f))
+					if err := vcsCheckPath(p.Root, rel); err != nil {
+						return err
+					}
+					if h, ok := target.Tree[rel]; ok {
+						tree[rel], modes[rel] = h, target.Modes[rel]
+					} else {
+						delete(tree, rel)
+						delete(modes, rel)
+					}
 				}
 			}
-			vcsAppendOp(p.Root, vcsOp{Action: "restore", Branch: safety.Branch, SnapID: target.ID, Details: "files=" + strings.Join(files, ",") + " safety=" + safety.ID})
-			return a.out(map[string]any{"restored": target.ID, "files": files, "safety_snapshot": safety.ID}, "Restored %d file(s) from %s (safety: %s)", len(files), target.ID, safety.ID)
-		}
-		if err = vcsApplyTreeWithModes(p.Root, target.Tree, target.Modes); err != nil {
-			return err
-		}
-		vcsAppendOp(p.Root, vcsOp{Action: "restore", Branch: safety.Branch, SnapID: target.ID, Details: "safety=" + safety.ID})
-		return a.out(map[string]any{"restored": target.ID, "safety_snapshot": safety.ID}, "Restored %s (previous state saved as %s)", target.ID, safety.ID)
+			if err = vcsApplyTreeWithModes(p.Root, tree, modes); err != nil {
+				return err
+			}
+			vcsAppendOp(p.Root, vcsOp{Action: "restore", Branch: safety.Branch, SnapID: target.ID, Details: "safety=" + safety.ID})
+			return a.out(map[string]any{"restored": target.ID, "safety_snapshot": safety.ID, "files": files}, "Restored %s (safety %s)", target.ID, safety.ID)
+		})
 	})
 	restoreCmd.Flags().Bool("yes", false, "Confirm restore")
 	restoreCmd.Flags().StringSlice("file", nil, "Restore only the specified relative file path(s)")

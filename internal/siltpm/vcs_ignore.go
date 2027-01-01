@@ -28,7 +28,11 @@ func (ig *vcsIgnore) loadDir(root, dirRel string) {
 		dirAbs = filepath.Join(root, filepath.FromSlash(dirRel))
 	}
 	for _, name := range []string{".gitignore", ".siltpmignore"} {
-		data, err := os.ReadFile(filepath.Join(dirAbs, name))
+		file := filepath.Join(dirAbs, name)
+		if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(file)
 		if err != nil {
 			continue
 		}
@@ -216,23 +220,55 @@ func computeLCSDiff(a, b []string) []diffOp {
 
 // vcsUnifiedDiff renders a standard git-compatible unified diff for one file.
 func vcsUnifiedDiff(relPath string, before, after []byte, gitHeader bool) string {
-	if bytes.Equal(before, after) {
+	return vcsFileDiff(relPath, before, after, gitHeader, before != nil, after != nil, 0, 0)
+}
+
+func vcsFileDiff(relPath string, before, after []byte, gitHeader, existed, exists bool, oldMode, newMode uint32) string {
+	mode := func(m uint32) string {
+		if m == gitLink || m == gitSymlink {
+			return fmt.Sprintf("%06o", m)
+		}
+		if m&0111 != 0 {
+			return "100755"
+		}
+		return "100644"
+	}
+	if existed == exists && mode(oldMode) == mode(newMode) && bytes.Equal(before, after) {
 		return ""
 	}
 	var out strings.Builder
 	if gitHeader {
 		fmt.Fprintf(&out, "diff --git a/%s b/%s\n", relPath, relPath)
 	}
-	if isBinary(before) || isBinary(after) {
-		fmt.Fprintf(&out, "Binary files a/%s and b/%s differ\n", relPath, relPath)
+	switch {
+	case !existed:
+		fmt.Fprintf(&out, "new file mode %s\n", mode(newMode))
+	case !exists:
+		fmt.Fprintf(&out, "deleted file mode %s\n", mode(oldMode))
+	case mode(oldMode) != mode(newMode):
+		fmt.Fprintf(&out, "old mode %s\nnew mode %s\n", mode(oldMode), mode(newMode))
+	}
+	if bytes.Equal(before, after) {
 		return out.String()
 	}
-	a := splitLines(before)
-	b := splitLines(after)
-	if len(before) == 0 {
-		fmt.Fprintf(&out, "new file mode 100644\n--- /dev/null\n+++ b/%s\n", relPath)
-	} else if len(after) == 0 {
-		fmt.Fprintf(&out, "deleted file mode 100644\n--- a/%s\n+++ /dev/null\n", relPath)
+	if isBinary(before) || isBinary(after) {
+		fmt.Fprintf(&out, "index %s..%s\nGIT binary patch\n", gitBlobID(before, existed), gitBlobID(after, exists))
+		gitLiteral(&out, after)
+		gitLiteral(&out, before)
+		return out.String()
+	}
+	lines := func(data []byte) []string {
+		parts := strings.SplitAfter(string(data), "\n")
+		if parts[len(parts)-1] == "" {
+			parts = parts[:len(parts)-1]
+		}
+		return parts
+	}
+	a, b := lines(before), lines(after)
+	if !existed {
+		fmt.Fprintf(&out, "--- /dev/null\n+++ b/%s\n", relPath)
+	} else if !exists {
+		fmt.Fprintf(&out, "--- a/%s\n+++ /dev/null\n", relPath)
 	} else {
 		fmt.Fprintf(&out, "--- a/%s\n+++ b/%s\n", relPath, relPath)
 	}
@@ -288,7 +324,10 @@ func vcsUnifiedDiff(relPath string, before, after []byte, gitHeader bool) string
 		}
 		fmt.Fprintf(&out, "@@ -%d,%d +%d,%d @@\n", osStart, oc, nsStart, nc)
 		for _, op := range ops[h.start:h.end] {
-			fmt.Fprintf(&out, "%c%s\n", op.kind, op.text)
+			fmt.Fprintf(&out, "%c%s", op.kind, op.text)
+			if !strings.HasSuffix(op.text, "\n") {
+				out.WriteString("\n\\ No newline at end of file\n")
+			}
 		}
 	}
 	return out.String()

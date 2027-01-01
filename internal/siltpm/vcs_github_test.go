@@ -61,8 +61,24 @@ func TestVCSPublishOneCommand(t *testing.T) {
 	}
 
 	// Calling publish again with a clean tree succeeds without an empty commit error.
+	status := invoke(t, 0, "snap", "git-status")["data"].(map[string]any)
+	if status["synced_with_latest"] != true || status["git_silt_snapshot"] != res["snapshot"] {
+		t.Fatal(status)
+	}
 	res2 := invoke(t, 0, "snap", "to-git", "No-op push", "--push")["data"].(map[string]any)
-	if res2["committed"] != false {
+	if res2["committed"] != false || res2["snapshot"] != res["snapshot"] {
 		t.Fatalf("expected committed=false on clean tree, got %+v", res2)
 	}
+	if err := os.WriteFile("changed", []byte("new"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, 0, "snap", "publish", "Release branch", "--branch", "release/test")
+	if runGit(bare, "rev-parse", "release/test") != runGit(".", "rev-parse", "HEAD") {
+		t.Fatal("wrong branch published")
+	}
+	runGit(".", "add", "-f", ".siltpm/project.json")
+	invoke(t, 4, "snap", "publish", "Refuse metadata", "--no-add")
+	invoke(t, 4, "snap", "to-git", "Refuse metadata")
+	runGit(".", "checkout", "--detach")
+	invoke(t, 4, "snap", "publish", "Detached")
 }

@@ -104,6 +104,10 @@ func TestVCSSparsePullAndTamperRejection(t *testing.T) {
 	t.Chdir(cloneDir)
 	invoke(t, 0, "init", "SparseClone")
 	invoke(t, 0, "snap", "remote", "add", "r", rem)
+	invoke(t, 0, "snap", "pull", "r", "main", "--no-apply", "--sparse", "docs/")
+	if vcsBranchTip(".", "main") != "" {
+		t.Fatal("fetch advanced active lane without applying")
+	}
 	invoke(t, 0, "snap", "pull", "r", "main", "--sparse", "docs/")
 	if _, err := os.Stat(filepath.Join("docs", "guide.md")); err != nil {
 		t.Fatalf("expected docs/guide.md to be materialized: %v", err)
@@ -114,6 +118,23 @@ func TestVCSSparsePullAndTamperRejection(t *testing.T) {
 	// Verify src/app.go blob was NOT even downloaded!
 	srcSnap, _ := vcsLoadSnapshot(".", s1)
 	srcHash := srcSnap.Tree["src/app.go"]
+	if deleted := invoke(t, 0, "snap", "status")["data"].(map[string]any)["deleted"].([]any); len(deleted) > 0 {
+		t.Fatal(deleted)
+	}
+	if err := os.WriteFile("docs/guide.md", []byte("local"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, 4, "snap", "pull", "r", "main", "--force")
+	if got, _ := os.ReadFile("docs/guide.md"); string(got) != "local" {
+		t.Fatal("overwrote local changes")
+	}
+	tree, err := vcsScanTree(".", true)
+	if err != nil || tree["src/app.go"] != srcHash {
+		t.Fatal("sparse save dropped hidden file", err)
+	}
+	if err := os.WriteFile("docs/guide.md", []byte("guide\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(filepath.Join(vcsDir("."), "objects", srcHash[:2], srcHash[2:])); !os.IsNotExist(err) {
 		t.Fatal("expected src/app.go blob not to be fetched under sparse pull")
 	}
@@ -152,6 +173,8 @@ func TestVCSGitStatusAndFromGit(t *testing.T) {
 	runGit("commit", "-m", "git seed commit")
 
 	invoke(t, 0, "init", "ColocatedVCS")
+	invoke(t, 3, "snap", "from-git", "HEAD", "--task", "T1")
+	invoke(t, 0, "add", "Import seed")
 	imp := invoke(t, 0, "snap", "from-git", "HEAD", "--task", "T1")["data"].(map[string]any)
 	impID := imp["id"].(string)
 	snap, err := vcsLoadSnapshot(".", impID)

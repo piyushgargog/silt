@@ -1,8 +1,6 @@
 package siltpm
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -37,8 +35,33 @@ func vcsCompareTrees(fromTree, toTree map[string]string) vcsDiffResult {
 	return d
 }
 
-func vcsBuildPatch(root string, fromTree, toTree map[string]string, toLabel string) (vcsDiffResult, error) {
+func vcsEqualExec(a, b map[string]uint32) bool {
+	for path, m := range a {
+		if modeKind(m) != modeKind(b[path]) {
+			return false
+		}
+	}
+	for path, m := range b {
+		if modeKind(m) != modeKind(a[path]) {
+			return false
+		}
+	}
+	return true
+}
+
+func vcsCompareModes(fromTree, toTree map[string]string, fromModes, toModes map[string]uint32) vcsDiffResult {
 	d := vcsCompareTrees(fromTree, toTree)
+	for rel, h := range fromTree {
+		if h == toTree[rel] && modeKind(fromModes[rel]) != modeKind(toModes[rel]) {
+			d.Modified = append(d.Modified, rel)
+		}
+	}
+	slices.Sort(d.Modified)
+	return d
+}
+
+func vcsBuildPatch(root string, fromTree, toTree map[string]string, fromModes, toModes map[string]uint32) (vcsDiffResult, error) {
+	d := vcsCompareModes(fromTree, toTree, fromModes, toModes)
 	paths := append(slices.Clone(d.Added), d.Modified...)
 	paths = append(paths, d.Deleted...)
 	slices.Sort(paths)
@@ -53,62 +76,56 @@ func vcsBuildPatch(root string, fromTree, toTree map[string]string, toLabel stri
 			before = b
 		}
 		if h, ok := toTree[rel]; ok {
-			if toLabel == "working-tree" {
-				b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-				if err != nil {
-					return d, err
-				}
-				after = b
-			} else {
-				b, err := vcsReadBlob(root, h)
-				if err != nil {
-					return d, err
-				}
-				after = b
+			b, err := vcsReadBlob(root, h)
+			if err != nil {
+				return d, err
 			}
+			after = b
 		}
-		patch.WriteString(vcsUnifiedDiff(rel, before, after, true))
+		if fromModes[rel] == gitLink {
+			before = []byte("Subproject commit " + string(before) + "\n")
+		}
+		if toModes[rel] == gitLink {
+			after = []byte("Subproject commit " + string(after) + "\n")
+		}
+		if fromTree[rel] != "" && toTree[rel] != "" && fromModes[rel]>>12 != toModes[rel]>>12 {
+			patch.WriteString(vcsFileDiff(rel, before, nil, true, true, false, fromModes[rel], 0))
+			patch.WriteString(vcsFileDiff(rel, nil, after, true, false, true, 0, toModes[rel]))
+		} else {
+			patch.WriteString(vcsFileDiff(rel, before, after, true, fromTree[rel] != "", toTree[rel] != "", fromModes[rel], toModes[rel]))
+		}
 	}
 	d.Patch = patch.String()
 	return d, nil
 }
 
-func vcsResolveDiffTrees(root string, args []string) (map[string]string, map[string]string, string, string, error) {
-	branch, _ := vcsHead(root)
-	var fromTree, toTree map[string]string
-	fromLabel, toLabel := "", "working-tree"
+func vcsResolvePatch(root string, args []string) (vcsDiffResult, error) {
+	var from, to vcsSnapshot
+	var err error
 	if len(args) == 0 {
-		tip := vcsBranchTip(root, branch)
-		fromLabel = tip
-		if tip != "" {
-			s, err := vcsLoadSnapshot(root, tip)
-			if err != nil {
-				return nil, nil, "", "", err
-			}
-			fromTree = s.Tree
+		branch, e := vcsHead(root)
+		if e != nil {
+			return vcsDiffResult{}, e
 		}
-		var err error
-		toTree, err = vcsScanTree(root, false)
-		return fromTree, toTree, fromLabel, toLabel, err
-	}
-	s1, err := vcsLoadSnapshot(root, args[0])
-	if err != nil {
-		return nil, nil, "", "", err
-	}
-	fromLabel = s1.ID
-	fromTree = s1.Tree
-	if len(args) == 2 {
-		s2, err := vcsLoadSnapshot(root, args[1])
-		if err != nil {
-			return nil, nil, "", "", err
+		if id := vcsBranchTip(root, branch); id != "" {
+			from, err = vcsLoadSnapshot(root, id)
 		}
-		toLabel = s2.ID
-		toTree = s2.Tree
 	} else {
-		toTree, err = vcsScanTree(root, false)
-		if err != nil {
-			return nil, nil, "", "", err
-		}
+		from, err = vcsLoadSnapshot(root, args[0])
 	}
-	return fromTree, toTree, fromLabel, toLabel, nil
+	if err != nil {
+		return vcsDiffResult{}, err
+	}
+	if len(args) == 2 {
+		to, err = vcsLoadSnapshot(root, args[1])
+	} else {
+		to.ID = "working-tree"
+		to.Tree, to.Modes, err = vcsScanTreeWithModes(root, true)
+	}
+	if err != nil {
+		return vcsDiffResult{}, err
+	}
+	d, err := vcsBuildPatch(root, from.Tree, to.Tree, from.Modes, to.Modes)
+	d.From, d.To = from.ID, to.ID
+	return d, err
 }

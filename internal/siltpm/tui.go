@@ -133,43 +133,17 @@ func (m tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "r":
 			m.reload()
 			m.status = "Refreshed"
-		case "s":
-			if t := m.selectedTask(); t != nil && t.State != "done" {
-				t.State = "active"
-				if err := m.app.save(m.project, "Started "+t.ID, nil); err != nil {
+		case "s", "d", "u":
+			if t := m.selectedTask(); t != nil {
+				op := map[string]string{"s": "start", "d": "done", "u": "undo"}[msg.String()]
+				scope := *m.app
+				scope.quiet = true
+				err := scope.action(m.project, &cobra.Command{Use: op}, []string{t.ID})
+				m.reload()
+				if err != nil {
 					m.errMsg = err.Error()
 				} else {
-					m.status = "Started " + t.ID
-					m.reload()
-				}
-			}
-		case "d":
-			if t := m.selectedTask(); t != nil && t.State != "done" {
-				if t.Check != "" {
-					m.errMsg = "Task has a required check; use siltpm verify " + t.ID
-				} else if b := m.project.blocked(t); b != "" {
-					m.errMsg = t.ID + " blocked: " + b
-				} else {
-					now := time.Now()
-					t.State = "done"
-					t.Completed = &now
-					if err := m.app.save(m.project, "Completed "+t.ID, nil); err != nil {
-						m.errMsg = err.Error()
-					} else {
-						m.status = "Done " + t.ID
-						m.reload()
-					}
-				}
-			}
-		case "u":
-			if t := m.selectedTask(); t != nil && t.State == "done" {
-				t.State = "ready"
-				t.Completed = nil
-				if err := m.app.save(m.project, "Reopened "+t.ID, nil); err != nil {
-					m.errMsg = err.Error()
-				} else {
-					m.status = "Reopened " + t.ID
-					m.reload()
+					m.status = op + " " + t.ID
 				}
 			}
 		}

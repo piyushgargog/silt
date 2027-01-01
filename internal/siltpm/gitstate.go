@@ -238,16 +238,19 @@ func (a *App) gitStateAndTemplateCommands(root *cobra.Command) {
 		if !validAlias.MatchString(name) {
 			return fmt.Errorf("use letters, digits, - or _ for template name")
 		}
-		if len(p.Tasks) == 0 {
-			return fmt.Errorf("project has no tasks to save")
-		}
 		items := make([]TemplateTask, 0, len(p.Tasks))
 		for _, t := range p.Tasks {
+			if t.Deleted != nil {
+				continue
+			}
 			items = append(items, TemplateTask{
 				Key: t.ID, Title: t.Title, Priority: t.Priority, Weight: t.Weight,
 				Milestone: t.Milestone, Tags: slices.Clone(t.Tags), Check: t.Check,
 				Parent: t.Parent, After: slices.Clone(t.After),
 			})
+		}
+		if len(items) == 0 {
+			return fmt.Errorf("project has no tasks to save")
 		}
 		body, err := json.Marshal(items)
 		if err != nil {

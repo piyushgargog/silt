@@ -12,6 +12,8 @@ import (
 )
 
 type Project struct {
+	Policy                                      *AgentPolicy `json:",omitempty"`
+	external                                    map[string]string
 	Remote                                      *Remote             `json:",omitempty"`
 	Repos                                       map[string]string   `json:",omitempty"`
 	Commands                                    map[string]Shortcut `json:",omitempty"`
@@ -28,8 +30,11 @@ type Project struct {
 	byParent                                    map[string][]*Task
 }
 type Task struct {
-	Assignee                                                         string `json:",omitempty"`
-	Lease                                                            *Claim `json:",omitempty"`
+	Sprint                                                           string       `json:",omitempty"`
+	Hours                                                            float64      `json:",omitempty"`
+	Links                                                            []Dependency `json:",omitempty"`
+	Assignee                                                         string       `json:",omitempty"`
+	Lease                                                            *Claim       `json:",omitempty"`
 	ID, UID, Title, State, Priority, Due, Parent, Reason, Check, Run string
 	Weight                                                           float64
 	Milestone                                                        bool
@@ -52,6 +57,15 @@ func (p *Project) index() {
 	}
 }
 func (p *Project) task(id string) *Task {
+	t := p.taskRecord(id)
+	if t != nil && t.Deleted != nil {
+		return nil
+	}
+	return t
+}
+
+// Historical entries and portable snapshots can still reference tombstones.
+func (p *Project) taskRecord(id string) *Task {
 	if id == "" {
 		return nil
 	}
@@ -132,6 +146,17 @@ func (p *Project) validate() error {
 		if t.Deleted != nil {
 			continue
 		}
+		if !valid(t.Hours) || t.Hours < 0 || len(t.Sprint) > 120 {
+			return fmt.Errorf("invalid estimate or sprint")
+		}
+		for _, ref := range t.Links {
+			if uuid.Validate(ref.Project) != nil || uuid.Validate(ref.Task) != nil || ref.Project == p.ID {
+				return fmt.Errorf("invalid external dependency")
+			}
+		}
+		if t.Parent != "" && p.task(t.Parent) == nil {
+			return fmt.Errorf("unknown parent %s", t.Parent)
+		}
 		if strings.HasPrefix(t.Check, "regex:") {
 			pattern := strings.TrimPrefix(t.Check, "regex:")
 			if _, err := regexp.Compile(pattern); err != nil || pattern == "" {
@@ -154,11 +179,14 @@ func (p *Project) validate() error {
 }
 func (p *Project) blocked(t *Task) string {
 	for a := t; a != nil; a = p.task(a.Parent) {
+		if reason := p.external[a.UID]; reason != "" {
+			return reason
+		}
 		if a.State == "blocked" {
 			return a.Reason
 		}
 		for _, id := range a.After {
-			if p.task(id).State != "done" {
+			if dep := p.task(id); dep == nil || dep.State != "done" {
 				return "waiting for " + id
 			}
 		}
@@ -181,6 +209,9 @@ func (p *Project) rollup() {
 	walk = func(t *Task) {
 		cs := p.children(t.ID)
 		if len(cs) == 0 {
+			if t.State == "group" {
+				t.State = "ready"
+			}
 			return
 		}
 		complete := true
@@ -295,6 +326,9 @@ func (x Progress) String() string {
 	return percent(x.Displayed)
 }
 func (p *Project) next() *Task {
+	if p.State != "" && p.State != "active" {
+		return nil
+	}
 	var out *Task
 	key := func(t *Task) string {
 		due := t.Due
