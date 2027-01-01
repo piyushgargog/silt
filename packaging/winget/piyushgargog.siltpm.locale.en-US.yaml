@@ -7,7 +7,9 @@ PublisherUrl: https://github.com/piyushgargog/silt
 PackageName: Silt (siltpm)
 PackageUrl: https://github.com/piyushgargog/silt
 License: MIT
+LicenseUrl: https://github.com/piyushgargog/silt/blob/main/LICENSE
 ShortDescription: Local-first terminal project manager with agent-native snapshot VCS, MCP, and optional team sync.
+ReleaseNotesUrl: https://github.com/piyushgargog/silt/releases/tag/vREPLACE_WITH_VERSION
 Tags:
   - project-manager
   - vcs
