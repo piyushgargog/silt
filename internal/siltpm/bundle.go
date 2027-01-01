@@ -225,8 +225,24 @@ func exportBundle(p *Project, path string, pass []byte) error {
 		p.Commands = nil
 		p.Policy = nil
 		p.Repos = nil
+		// Stream unencrypted ZIP directly to disk (avoids buffering large archives in RAM).
+		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			return e
+		}
+		ok := false
+		defer func() {
+			f.Close()
+			if !ok {
+				os.Remove(path)
+			}
+		}()
+		var out io.Writer = f
 		var buf bytes.Buffer
-		w := zip.NewWriter(&buf)
+		if len(pass) > 0 {
+			out = &buf
+		}
+		w := zip.NewWriter(out)
 		meta, e := w.Create("project.json")
 		if e != nil {
 			return e
@@ -250,26 +266,14 @@ func exportBundle(p *Project, path string, pass []byte) error {
 		if e = w.Close(); e != nil {
 			return e
 		}
-		payload := buf.Bytes()
 		if len(pass) > 0 {
-			payload, e = encryptBundleBytes(payload, pass)
-			if e != nil {
+			payload, err := encryptBundleBytes(buf.Bytes(), pass)
+			if err != nil {
+				return err
+			}
+			if _, e = f.Write(payload); e != nil {
 				return e
 			}
-		}
-		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			return e
-		}
-		ok := false
-		defer func() {
-			f.Close()
-			if !ok {
-				os.Remove(path)
-			}
-		}()
-		if _, e = f.Write(payload); e != nil {
-			return e
 		}
 		if e = f.Sync(); e != nil {
 			return e

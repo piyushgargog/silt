@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/piyushgargog/silt/internal/tagref"
@@ -127,27 +128,57 @@ func vcsAppendOp(root string, op vcsOp) {
 	_, _ = f.Write(append(data, '\n'))
 }
 
-// vcsWriteBlob stores blobs gzip-compressed addressed by the uncompressed SHA-256.
+var (
+	vcsGzipPool = sync.Pool{
+		New: func() any {
+			zw, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+			return zw
+		},
+	}
+	vcsBufPool = sync.Pool{
+		New: func() any { return new(bytes.Buffer) },
+	}
+)
+
+// vcsWriteBlob stores blobs gzip-compressed addressed by the uncompressed SHA-256
+// using pooled writers and buffers to cut heap allocations on large commits.
 func vcsWriteBlob(root string, data []byte) (string, error) {
 	sum := sha256.Sum256(data)
 	h := hex.EncodeToString(sum[:])
+	return h, vcsWriteBlobHashed(root, h, data)
+}
+
+func vcsWriteBlobHashed(root, h string, data []byte) error {
 	dir := filepath.Join(vcsDir(root), "objects", h[:2])
 	dst := filepath.Join(dir, h[2:])
 	if _, err := os.Stat(dst); err == nil {
-		return h, nil
+		return nil
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
+		return err
 	}
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(data); err != nil {
-		return "", err
+	buf := vcsBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	zw := vcsGzipPool.Get().(*gzip.Writer)
+	zw.Reset(buf)
+	_, werr := zw.Write(data)
+	cerr := zw.Close()
+	zw.Reset(io.Discard)
+	vcsGzipPool.Put(zw)
+	if werr != nil {
+		buf.Reset()
+		vcsBufPool.Put(buf)
+		return werr
 	}
-	if err := zw.Close(); err != nil {
-		return "", err
+	if cerr != nil {
+		buf.Reset()
+		vcsBufPool.Put(buf)
+		return cerr
 	}
-	return h, vcsWriteAtomic(dst, buf.Bytes(), 0600)
+	err := vcsWriteAtomic(dst, buf.Bytes(), 0600)
+	buf.Reset()
+	vcsBufPool.Put(buf)
+	return err
 }
 
 // vcsVerifyBlobDigest verifies that the uncompressed bytes of raw match the
@@ -343,6 +374,20 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 	if err != nil {
 		return nil, nil, err
 	}
+	oldIdx := vcsLoadIndex(root)
+	newIdx := make(map[string]vcsIndexEntry, len(oldIdx))
+	idxDirty := false
+	nowNS := time.Now().UnixNano()
+
+	type pendingFile struct {
+		slash string
+		full  string
+		size  int64
+		mtime int64
+		mode  uint32
+	}
+	var pending []pendingFile
+
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -404,20 +449,107 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 		if err != nil || !info.Mode().IsRegular() || info.Size() > vcsMaxFileSize {
 			return nil
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		tree[slash], err = diskBlob(root, data, writeBlobs)
-		if err != nil {
-			return err
-		}
+		var mode uint32
 		if perm := info.Mode().Perm(); perm&0111 != 0 {
-			modes[slash] = uint32(perm)
+			mode = uint32(perm)
+			modes[slash] = mode
 		}
+		if cached, ok := oldIdx[slash]; ok && vcsIndexFresh(cached, info, mode, nowNS) && (!writeBlobs || vcsBlobExists(root, cached.Hash)) {
+			tree[slash] = cached.Hash
+			newIdx[slash] = cached
+			return nil
+		}
+		pending = append(pending, pendingFile{
+			slash: slash,
+			full:  path,
+			size:  info.Size(),
+			mtime: info.ModTime().UnixNano(),
+			mode:  mode,
+		})
 		return nil
 	})
-	return tree, modes, err
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if len(pending) > 0 {
+		type hashResult struct {
+			idx  int
+			hash string
+			err  error
+		}
+		results := make([]hashResult, len(pending))
+		workers := 1
+		if len(pending) >= 8 {
+			workers = min(runtime.GOMAXPROCS(0), 4)
+		}
+		if workers == 1 {
+			for i, pf := range pending {
+				data, e := os.ReadFile(pf.full)
+				if e != nil {
+					return nil, nil, e
+				}
+				sum := sha256.Sum256(data)
+				h := hex.EncodeToString(sum[:])
+				if writeBlobs {
+					if e = vcsWriteBlobHashed(root, h, data); e != nil {
+						return nil, nil, e
+					}
+				}
+				results[i] = hashResult{idx: i, hash: h}
+			}
+		} else {
+			jobs := make(chan int, len(pending))
+			for i := range pending {
+				jobs <- i
+			}
+			close(jobs)
+			var wg sync.WaitGroup
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := range jobs {
+						pf := pending[i]
+						data, e := os.ReadFile(pf.full)
+						if e != nil {
+							results[i] = hashResult{idx: i, err: e}
+							continue
+						}
+						sum := sha256.Sum256(data)
+						h := hex.EncodeToString(sum[:])
+						if writeBlobs {
+							if e = vcsWriteBlobHashed(root, h, data); e != nil {
+								results[i] = hashResult{idx: i, err: e}
+								continue
+							}
+						}
+						results[i] = hashResult{idx: i, hash: h}
+					}
+				}()
+			}
+			wg.Wait()
+		}
+		for i, r := range results {
+			if r.err != nil {
+				return nil, nil, r.err
+			}
+			pf := pending[i]
+			tree[pf.slash] = r.hash
+			entry := vcsIndexEntry{Size: pf.size, MtimeNS: pf.mtime, Mode: pf.mode, Hash: r.hash}
+			if oldIdx[pf.slash] != entry {
+				idxDirty = true
+			}
+			newIdx[pf.slash] = entry
+		}
+	}
+	if len(newIdx) != len(oldIdx) {
+		idxDirty = true
+	}
+	if idxDirty {
+		vcsSaveIndex(root, newIdx)
+	}
+	return tree, modes, nil
 }
 
 func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
@@ -454,7 +586,7 @@ func writeDetached(root, branch string, parents []string, taskID, agent, message
 		ID: id, Parent: parent, Parents: parents, Branch: branch,
 		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree, Modes: modes,
 	}
-	data, err := json.MarshalIndent(snap, "", "  ")
+	data, err := json.Marshal(snap)
 	if err != nil {
 		return vcsSnapshot{}, err
 	}

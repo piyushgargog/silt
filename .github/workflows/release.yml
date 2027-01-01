@@ -49,8 +49,8 @@ jobs:
             name="siltpm-${os}-${arch}"
             dir="stage/${name}"
             mkdir -p "$dir"
-            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -ldflags "-X github.com/piyushgargog/silt/internal/siltpm.version=$GITHUB_REF_NAME" -o "${dir}/siltpm${ext}" ./cmd/siltpm
-            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -o "${dir}/siltpmd${ext}" ./cmd/siltpmd
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/piyushgargog/silt/internal/siltpm.version=$GITHUB_REF_NAME" -o "${dir}/siltpm${ext}" ./cmd/siltpm
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "${dir}/siltpmd${ext}" ./cmd/siltpmd
             cp README.md "${dir}/README.md"
             if [ "$kind" = "zip" ]; then
               (cd "$dir" && zip -r "../../dist/${name}.zip" .)
@@ -115,8 +115,8 @@ jobs:
           $ver = "${{ needs.build-and-publish.outputs.version }}"
           New-Item -ItemType Directory -Force -Path stage\siltpm-windows-amd64, dist | Out-Null
           $env:CGO_ENABLED = '0'
-          go build -ldflags "-X github.com/piyushgargog/silt/internal/siltpm.version=$env:GITHUB_REF_NAME" -o stage\siltpm-windows-amd64\siltpm.exe ./cmd/siltpm
-          go build -o stage\siltpm-windows-amd64\siltpmd.exe ./cmd/siltpmd
+          go build -trimpath -ldflags "-s -w -X github.com/piyushgargog/silt/internal/siltpm.version=$env:GITHUB_REF_NAME" -o stage\siltpm-windows-amd64\siltpm.exe ./cmd/siltpm
+          go build -trimpath -ldflags "-s -w" -o stage\siltpm-windows-amd64\siltpmd.exe ./cmd/siltpmd
           choco install innosetup --no-progress -y
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" packaging\windows\siltpm.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
