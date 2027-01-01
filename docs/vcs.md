@@ -1,0 +1,114 @@
+# Agent-Native Snapshot VCS (`siltpm snap`)
+
+Silt includes a content-addressed snapshot VCS stored inside `.siltpm/vcs/`. It is designed for AI coding agents and rapid iteration:
+
+- **Zero staging area** — snapshot directly without `git add` (inspired by Jujutsu `jj`).
+- **Non-destructive by design** — lane switches and restores always capture a safety snapshot first.
+- **Task & agent lineage** — every snapshot can record the linked Silt task ID (`T1`) and actor (`claude`, `codex`, `agy`, `opencode`, `human`).
+- **Works with or without Git** — use it standalone on any folder, or co-located with Git to keep trial-and-error agent edits out of your Git history.
+
+## Storage layout
+
+```text
+.siltpm/vcs/
+├── HEAD              # active lane name (default: main)
+├── .lock             # exclusive lock file (stale recovery after 30s)
+├── oplog.jsonl       # append-only log of save/branch/switch/merge/restore/amend/squash/push/pull/gc
+├── remotes.json      # directory/shared-drive remote mappings
+├── objects/ab/cdef…  # gzip-compressed blobs addressed by uncompressed SHA-256 (up to 50 MiB)
+├── snapshots/s….json # immutable DAG commit objects (parents, tree, POSIX modes, task, agent, msg)
+└── refs/<lane>       # current tip snapshot ID per lane (supports slashes like agent/T1)
+```
+
+All object, snapshot, ref, and file restore writes go through temp-file + `fsync` + atomic `os.Rename`. Legacy uncompressed blobs are still read transparently.
+
+## Ignore rules
+
+Built-in exclusions (always skipped):
+- `.git/`, `.siltpm/`, `.silt/`
+- `*.db`, `*.db-shm`, `*.db-wal` (so live SQLite databases are never overwritten by a restore)
+
+Additionally, Silt loads **nested `.gitignore` and `.siltpmignore`** files in every directory (scoped relative to the directory containing the file), supporting `#` comments, `!` negation, trailing `/` directory patterns, leading `/` anchored paths, and globs.
+
+## Core workflow
+
+```powershell
+# Save a snapshot linked to task T1 (also records a T1 checkpoint)
+siltpm snap save "baseline auth" --task T1 --agent human
+
+# Create an isolated lane for an agent attempt
+siltpm snap branch agent/T1
+
+# Inspect status and real LCS unified diff
+siltpm snap status
+siltpm snap diff
+
+# Export a Git-compatible patch (usable with `git apply`)
+siltpm snap patch --out attempt.patch
+
+# Switch back safely (dirty state is auto-saved first)
+siltpm snap switch main
+
+# Merge a finished lane back with 3-way LCA merge
+siltpm snap merge agent/T1 --agent claude
+```
+
+### Automatic safety snapshots
+
+Whenever a project has a linked directory, Silt automatically captures recovery snapshots during:
+- `siltpm delegate` (`before delegate T1`)
+- `siltpm approve` (`before approve T1` and `approved T1`)
+
+Find them anytime with `siltpm snap log --task T1`.
+
+## History shaping (big milestone style)
+
+```powershell
+# Update current lane tip in place (keeps parents, task, agent)
+siltpm snap amend "refined auth handler"
+
+# Collapse the last 4 linear snapshots into one milestone snapshot
+siltpm snap squash 4 "Implement auth flow"
+
+# Bridge directly into one clean Git commit with a Silt-Snapshot trailer
+siltpm snap to-git "Implement auth flow"
+```
+
+Pass `--no-add` to `siltpm snap to-git` if you want to commit only already-staged Git changes.
+
+## Conflicts & safe restore
+
+- On overlapping edits during `siltpm snap merge <lane>`, Silt writes standard conflict markers (`<<<<<<< ours` / `=======` / `>>>>>>> theirs`) and exits with code `4`. Resolve the markers and run `siltpm snap save`.
+- Binary and modify-vs-delete conflicts are reported explicitly without silently dropping data.
+- `siltpm snap restore SNAP_ID --yes` restores the full tree (always saving a safety snapshot first).
+- `siltpm snap restore SNAP_ID --file path/to/file --yes` restores only the selected file(s).
+
+## Remotes (push & pull)
+
+Use any local path, shared drive, or synced folder as an incremental remote:
+
+```powershell
+siltpm snap remote add origin D:\Backups\silt-vcs
+siltpm snap remote list
+siltpm snap push origin main
+siltpm snap pull origin main
+```
+
+Both `push` and `pull` transfer only missing snapshots/blobs and enforce fast-forward checks (non-fast-forward updates fail with exit `4` unless `--force` is passed). Pass `--no-apply` to `pull` to fetch without modifying working tree files.
+
+## Integrity & cleanup
+
+```powershell
+siltpm snap fsck             # verify every snapshot parent link and blob SHA-256
+siltpm snap gc --dry-run     # preview unreferenced orphan blobs
+siltpm snap gc               # delete unreferenced orphan blobs
+siltpm snap oplog            # inspect all VCS operations
+```
+
+## Co-located workflow with Git
+
+For public repos and team collaboration, run **Silt VCS and Git side by side**:
+
+1. Use `siltpm` + `siltpm snap` for tasks, agent lanes, rapid experiments, and instant undo.
+2. When a milestone is ready and tests pass, run `siltpm snap to-git "Milestone message"` (or export via `siltpm snap patch` and apply to Git).
+3. Push clean milestone commits to GitHub as usual.
