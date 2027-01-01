@@ -1,0 +1,95 @@
+# Agents, Claims, MCP & Sandbox
+
+Silt keeps the same task, check, and approval rules for humans and AI agents alike. A successful model exit code never marks a task done on its own — required checks and explicit approval still govern completion.
+
+## Direct adapters
+
+| Adapter | Default | Invocation / Isolation |
+| --- | --- | --- |
+| `claude` | **Yes** | `--print --restricted --tools "" --disable-slash-commands --strict-mcp-config --no-session-persistence --output-format json` in a temp directory. Compatible with both `claude.ai` OAuth login and `ANTHROPIC_API_KEY`. |
+| `codex` | No | `codex exec --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only --disable shell_tool --disable unified_exec --no-subagents --web-search disabled --json --output-schema ...` in a temp directory. |
+| `agy` (`gemini` alias) | No | Antigravity CLI: `--no-server --sandbox --disable-slash-commands --output-format json --json-schema <temp> -p <prompt>` in a temp directory. Requires `status == "SUCCESS"` and valid structured/plain output. |
+| `opencode` | No | `opencode run --pure --format json --dir <temp>`. Parses JSONL text events (tolerates OpenCode v2 missing `step_finish`; rejects `error` events). |
+| `custom` | No | Executes local path in `SILTPM_CUSTOM_AGENT` (optional JSON string array `SILTPM_CUSTOM_AGENT_ARGS`). Receives `{"task","input"}` JSON on stdin; must return `{"result":"..."}`. `.siltpm/` and remote snapshots can never configure this executable. |
+
+All adapters run with an allowlisted environment, a bounded output buffer, and an explicit timeout (default `3m`, max `30m`).
+
+## Delegation, verification & approval
+
+```powershell
+# Single task (uses default claude adapter)
+siltpm delegate T1 --file greeting.txt --with-context --timeout 3m
+
+# Pick a specific adapter
+siltpm delegate T1 --agent agy --with-context
+siltpm delegate T1 --agent opencode
+siltpm delegate T1 --agent codex
+
+# Review, verify, approve (or reject / cancel)
+siltpm review T1
+siltpm verify T1
+siltpm approve T1
+siltpm reject T1
+siltpm cancel T1
+```
+
+Safety rules:
+- Input files must be regular, non-hidden, non-symlink UTF-8 files up to `64 KiB`. Never select secrets.
+- `--check` matches a trimmed exact string, or a Go regular expression when prefixed with `regex:`.
+- Before approval, the source file stays untouched and dependent tasks remain blocked.
+- `siltpm approve` re-verifies the source file's SHA-256 digest and atomically replaces it inside the SQLite revision transaction.
+- `siltpm cancel` invalidates the run so any late result is discarded.
+
+## Parallel runs
+
+Run independent ready tasks concurrently (1–8 workers, up to 32 tasks):
+
+```powershell
+siltpm run T1 T2 --agent claude --jobs 2 --timeout 3m
+siltpm agents    # list latest 50 runs
+```
+
+If one task fails, other independent results are still saved for review. On team-linked projects, batch size must fit within `--jobs` so remote leases do not expire while queued, and leases are released automatically if dispatch fails.
+
+## Task claims (leases)
+
+Prevent two workers from taking the same task:
+
+```powershell
+siltpm claim T1 --worker alice --ttl 15m    # returns a claim token
+siltpm --claim-token TOKEN start T1
+siltpm --claim-token TOKEN claim T1 --ttl 15m   # renew
+siltpm --claim-token TOKEN unclaim T1
+```
+
+On team-linked projects, claims are coordinated with `siltpmd` so two machines cannot claim the same task simultaneously.
+
+## Local MCP stdio bridge
+
+Expose a single Silt project to any MCP client (read-only by default):
+
+```powershell
+# Read-only: siltpm_status, siltpm_next, siltpm_context
+siltpm -p Portfolio mcp serve
+
+# Write mode: adds siltpm_claim, siltpm_checkpoint, siltpm_handoff, siltpm_submit
+siltpm -p Portfolio mcp serve --allow-write
+```
+
+Submissions via `siltpm_submit` enter the `review` state and still require local verification and approval. The MCP server never exposes shell execution, credentials, other projects, or self-approval.
+
+## Fail-closed Docker sandbox
+
+For isolated command execution against a clean copy of a local Git repository:
+
+```powershell
+siltpm sandbox status
+siltpm sandbox run --image golang:1.24 -- go test ./...
+```
+
+Guarantees:
+- Clones a **clean** local Git tree into a disposable temp directory (refuses dirty working trees).
+- Runs with `--rm`, `--network=none`, `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--pids-limit=256`, `--memory=512m`, `--cpus=1`, and `--tmpfs=/tmp:rw,noexec,nosuid,size=64m`.
+- Mounts only the disposable copy at `/work:rw` — never host home, credentials, original checkout, or the Docker socket.
+- Returns stdout, stderr, and a reviewable diff patch.
+- **Fails closed** with exit `6` whenever the Docker CLI or daemon is unavailable.
