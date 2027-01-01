@@ -9,8 +9,8 @@
 ## Core Documentation
 - [README.md](README.md): Overview, architecture diagram, quick start, Git bridge usage.
 - [docs/install.md](docs/install.md): All installation methods (`curl`, PowerShell `irm`, `.exe` setup, `pip`/`pipx`/`uv`, `npm`/`npx`, Scoop, Homebrew, Winget, Go, Docker).
-- [docs/commands.md](docs/commands.md): Full CLI command reference, flags, exit codes, bundles, history replay, releases, portfolio, orchestration.
-- [docs/vcs.md](docs/vcs.md): Snapshot VCS layout, ignore rules, DAG ancestry, auto-rebase, sparse pull, server-side diff, colocated Git workflow.
+- [docs/commands.md](docs/commands.md): Full CLI command reference, flags, exit codes, GitHub bridge, webhooks, sprints, fields, docs, automation, packs, releases, portfolio, orchestration.
+- [docs/vcs.md](docs/vcs.md): Snapshot VCS layout, `SLPK3`/`SLIX3` delta+solid packs, worktrees, hooks, shallow/sparse pull, server-side diff, signing, LFS, colocated Git workflow.
 - [docs/agents-and-mcp.md](docs/agents-and-mcp.md): AI adapters (`claude`, `codex`, `agy`, `opencode`, `custom`), delegation, parallel runs, MCP stdio bridge, Docker sandbox.
 - [docs/team-sync.md](docs/team-sync.md): Self-hosted `siltpmd` server, OIDC/RBAC, optimistic concurrency, SSE `watch`, shared leases, conflict resolution, PostgreSQL 17.
 - [docs/capability-audit.md](docs/capability-audit.md): Honest matrix of tested capabilities, evidence test names, and known boundaries.
@@ -18,6 +18,6 @@
 ## Source Map
 - `cmd/siltpm/`: CLI entrypoint.
 - `cmd/siltpmd/`: Team sync HTTP/HTTPS server entrypoint.
-- `internal/siltpm/`: Project core, SQLite store, op-log, views, TUI, agents, snapshot VCS, Git bridge, bundles, releases, portfolio, orchestration.
+- `internal/siltpm/`: Project core, SQLite store, op-log, views, TUI, planning (`sprint`, `field`, `workflow`, `automation`, `doc`, `attach`, `billing`, `level`), local web dashboard (`serve`), agents, snapshot VCS (`SLPK3`/`SLIX3` packs, worktrees, hooks, signing, LFS), GitHub bridge (`siltpm gh`, `webhook`), bundles, releases, portfolio, orchestration.
 - `internal/team/`: `siltpmd` API handlers, leases, SSE events, idempotent ops, VCS HTTP endpoints (streaming SHA-256, selective `/tree`, server-side `/diff`).
 - `internal/tagref/`: Tag name and snapshot ID validation.

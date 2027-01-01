@@ -18,7 +18,13 @@ Silt includes a content-addressed snapshot VCS stored inside `.siltpm/vcs/`. It 
 ├── oplog.jsonl       # append-only log of save/branch/switch/merge/restore/amend/squash/push/pull/gc
 ├── remotes.json      # directory/shared-drive remote mappings
 ├── objects/ab/cdef…  # gzip-compressed blobs addressed by uncompressed SHA-256 (up to 50 MiB)
-├── snapshots/s….json # immutable DAG commit objects (parents, tree, POSIX modes, task, agent, msg)
+├── packs/            # SLPK3 delta+solid zlib packs with compact binary SLIX3 indexes
+├── sigs/             # detached GPG / SSH snapshot signatures (synced across directory remotes)
+├── lfs/              # SHA-256 verified large binary asset cache
+├── shallow.json      # shallow pull boundary IDs honored by fsck
+├── commit-graph.json # precomputed topological height & parent cache
+├── worktrees.json    # linked worktree registry (worktree.json inside linked dir redirects here)
+├── snapshots/s….json # immutable DAG commit objects (parents, tree, tree_hash, POSIX modes, task, agent, msg)
 └── refs/<lane>       # current tip snapshot ID per lane (supports slashes like agent/T1)
 ```
 
@@ -141,6 +147,38 @@ siltpm snap remote diff origin s1234567890 sabcdef1234 --prefix src/
 ```
 
 Both `push` and `pull` transfer only missing snapshots/blobs, verify uncompressed SHA-256 digests on upload and download, and enforce fast-forward checks (non-fast-forward updates fail with exit `4` unless `--force` is passed). Pass `--no-apply` to `pull` to fetch without modifying working tree files.
+
+## Storage packing, worktrees, hooks & large assets
+
+```powershell
+# Delta + solid zlib pack (SLPK3 / SLIX3) — skips automatically if loose objects are smaller
+siltpm snap pack --verify --prune
+siltpm snap pack --verify --prune --force
+
+# Multiple working checkouts sharing one .siltpm/vcs object store
+siltpm snap worktree add ../wt-feat feat/wt
+siltpm snap worktree list
+siltpm snap worktree remove ../wt-feat --yes
+
+# Shallow pull (latest N snapshots; recorded in shallow.json so fsck stays green)
+siltpm snap pull origin main --depth 1
+
+# Opt-in hooks (disabled by default; enable requires --yes)
+siltpm snap hooks init
+siltpm snap hooks enable --yes
+siltpm snap hooks list | disable
+
+# Live watcher, topological cache, signing & LFS
+siltpm snap watch [--interval 500ms] [--auto-save]
+siltpm snap commit-graph write | status
+siltpm snap sign [REF] [--ssh --key PATH]
+siltpm snap verify [REF]
+siltpm snap lfs track "*.bin"
+siltpm snap lfs push --remote D:\lfs-store
+siltpm snap lfs pull <sha256> --remote D:\lfs-store
+siltpm snap git-export [REF]      # materialize native Git commit object
+siltpm snap git-object <sha1>     # pure-Go zlib loose object reader
+```
 
 ## Integrity & cleanup
 
