@@ -57,9 +57,30 @@ type vcsOp struct {
 	Details string `json:"details,omitempty"`
 }
 
+type cachedWorktree struct {
+	mainRoot string
+	branch   string
+}
+
+var vcsWorktreeCache sync.Map
+
+func vcsClearWorktreeCache(root string) {
+	if root == "" {
+		vcsWorktreeCache.Clear()
+		return
+	}
+	vcsWorktreeCache.Delete(filepath.Clean(root))
+}
+
 func vcsWorktreeInfo(root string) (mainRoot, branch string) {
+	key := filepath.Clean(root)
+	if v, ok := vcsWorktreeCache.Load(key); ok {
+		cw := v.(cachedWorktree)
+		return cw.mainRoot, cw.branch
+	}
 	b, err := os.ReadFile(filepath.Join(root, ".siltpm", "worktree.json"))
 	if err != nil {
+		vcsWorktreeCache.Store(key, cachedWorktree{})
 		return "", ""
 	}
 	var info struct {
@@ -67,8 +88,10 @@ func vcsWorktreeInfo(root string) (mainRoot, branch string) {
 		Branch   string `json:"branch"`
 	}
 	if json.Unmarshal(b, &info) != nil || info.MainRoot == "" {
+		vcsWorktreeCache.Store(key, cachedWorktree{})
 		return "", ""
 	}
+	vcsWorktreeCache.Store(key, cachedWorktree{mainRoot: info.MainRoot, branch: info.Branch})
 	return info.MainRoot, info.Branch
 }
 

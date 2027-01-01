@@ -39,7 +39,7 @@ func TestDeepStorageHooksAndSync(t *testing.T) {
 	invoke(t, 0, "snap", "save", "base")
 	_ = os.WriteFile(filepath.Join(dir, "doc.txt"), []byte(target), 0644)
 	invoke(t, 0, "snap", "save", "middle edit")
-	pack := invoke(t, 0, "snap", "pack", "--verify", "--prune")["data"].(map[string]any)
+	pack := invoke(t, 0, "snap", "pack", "--verify", "--prune", "--force")["data"].(map[string]any)
 	if int(pack["pruned"].(float64)) < 1 {
 		t.Fatalf("expected loose objects pruned, got %+v", pack)
 	}

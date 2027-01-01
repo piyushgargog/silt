@@ -38,7 +38,7 @@ func TestSnapshotAdvancedFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	invoke(t, 0, "snap", "save", "modify alpha")
-	packData := invoke(t, 0, "snap", "pack", "--verify")["data"].(map[string]any)
+	packData := invoke(t, 0, "snap", "pack", "--verify", "--force")["data"].(map[string]any)
 	if packData["blobs"].(float64) < 2 {
 		t.Fatalf("expected >=2 packed blobs, got %+v", packData)
 	}

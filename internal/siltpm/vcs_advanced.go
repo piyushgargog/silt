@@ -55,9 +55,9 @@ func hashChunk16(b []byte) uint64 {
 	return h
 }
 
-// encodeDeltaV2 encodes target against base with copy(off,len) and lit(len,bytes) opcodes.
-// Opcode stream: [0][4B off][4B len] | [1][4B len][raw bytes]
-func encodeDeltaV2(base, target []byte) []byte {
+const slixMagic = "SLIX2\x00"
+
+func buildChunkIndex(base []byte) map[uint64]int {
 	index := make(map[uint64]int, len(base)/deltaChunk+1)
 	for off := 0; off+deltaChunk <= len(base); off += deltaChunk {
 		h := hashChunk16(base[off : off+deltaChunk])
@@ -65,6 +65,16 @@ func encodeDeltaV2(base, target []byte) []byte {
 			index[h] = off
 		}
 	}
+	return index
+}
+
+func encodeDeltaV2(base, target []byte) []byte {
+	return encodeDeltaV2WithIndex(base, target, buildChunkIndex(base))
+}
+
+// encodeDeltaV2WithIndex encodes target against base using a precomputed chunk hash table.
+// Opcode stream: [0][4B off][4B len] | [1][4B len][raw bytes]
+func encodeDeltaV2WithIndex(base, target []byte, index map[uint64]int) []byte {
 	var out bytes.Buffer
 	var litStart = -1
 	flushLit := func(end int) {
@@ -183,6 +193,93 @@ func gunzipBytes(enc []byte) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(zr, vcsMaxFileSize+1))
 }
 
+func encodePackIndexV2(idx packIndex) ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteString(slixMagic)
+	var hdr [6]byte
+	binary.LittleEndian.PutUint32(hdr[0:4], uint32(len(idx.Entries)))
+	binary.LittleEndian.PutUint16(hdr[4:6], uint16(len(idx.PackFile)))
+	buf.Write(hdr[:])
+	buf.WriteString(idx.PackFile)
+	keys := make([]string, 0, len(idx.Entries))
+	for k := range idx.Entries {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		e := idx.Entries[k]
+		hb, err := hex.DecodeString(e.Hash)
+		if err != nil || len(hb) != 32 {
+			return nil, fail(7, "invalid hash in pack index: %s", e.Hash)
+		}
+		buf.Write(hb)
+		if e.Base != "" {
+			bb, err := hex.DecodeString(e.Base)
+			if err != nil || len(bb) != 32 {
+				return nil, fail(7, "invalid base hash in pack index: %s", e.Base)
+			}
+			buf.WriteByte(1)
+			buf.Write(bb)
+		} else {
+			buf.WriteByte(0)
+		}
+		var meta [12]byte
+		binary.LittleEndian.PutUint32(meta[0:4], uint32(e.Offset))
+		binary.LittleEndian.PutUint32(meta[4:8], uint32(e.Length))
+		binary.LittleEndian.PutUint32(meta[8:12], uint32(e.RawLen))
+		buf.Write(meta[:])
+	}
+	return buf.Bytes(), nil
+}
+
+func decodePackIndex(raw []byte) (packIndex, error) {
+	if bytes.HasPrefix(raw, []byte(slixMagic)) {
+		if len(raw) < 12 {
+			return packIndex{}, fail(7, "corrupt SLIX2 header")
+		}
+		count := int(binary.LittleEndian.Uint32(raw[6:10]))
+		nameLen := int(binary.LittleEndian.Uint16(raw[10:12]))
+		pos := 12
+		if pos+nameLen > len(raw) {
+			return packIndex{}, fail(7, "corrupt SLIX2 pack name")
+		}
+		packFile := string(raw[pos : pos+nameLen])
+		pos += nameLen
+		entries := make(map[string]packIndexEntry, count)
+		for range count {
+			if pos+33 > len(raw) {
+				return packIndex{}, fail(7, "truncated SLIX2 entry")
+			}
+			h := hex.EncodeToString(raw[pos : pos+32])
+			pos += 32
+			flag := raw[pos]
+			pos++
+			base := ""
+			if flag == 1 {
+				if pos+32 > len(raw) {
+					return packIndex{}, fail(7, "truncated SLIX2 base hash")
+				}
+				base = hex.EncodeToString(raw[pos : pos+32])
+				pos += 32
+			}
+			if pos+12 > len(raw) {
+				return packIndex{}, fail(7, "truncated SLIX2 bounds")
+			}
+			off := int64(binary.LittleEndian.Uint32(raw[pos : pos+4]))
+			ln := int64(binary.LittleEndian.Uint32(raw[pos+4 : pos+8]))
+			rl := int64(binary.LittleEndian.Uint32(raw[pos+8 : pos+12]))
+			pos += 12
+			entries[h] = packIndexEntry{Hash: h, Base: base, Offset: off, Length: ln, RawLen: rl}
+		}
+		return packIndex{Version: 2, PackFile: packFile, Entries: entries}, nil
+	}
+	var idx packIndex
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		return packIndex{}, err
+	}
+	return idx, nil
+}
+
 // vcsReadPackBlob reads a blob transparently from any .idx/.slpk packfile.
 func vcsReadPackBlob(root, h string) ([]byte, bool, error) {
 	return vcsReadPackBlobDepth(root, h, 0)
@@ -205,8 +302,8 @@ func vcsReadPackBlobDepth(root, h string, depth int) ([]byte, bool, error) {
 		if err != nil {
 			continue
 		}
-		var idx packIndex
-		if json.Unmarshal(rawIdx, &idx) != nil {
+		idx, err := decodePackIndex(rawIdx)
+		if err != nil {
 			continue
 		}
 		entry, ok := idx.Entries[h]
@@ -256,7 +353,7 @@ func vcsReadPackBlobDepth(root, h string, depth int) ([]byte, bool, error) {
 	return nil, false, nil
 }
 
-func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
+func vcsPackObjects(root string, verify, prune, force bool) (map[string]any, error) {
 	snaps, err := vcsListSnapshots(root, "", "", 0)
 	if err != nil {
 		return nil, err
@@ -311,23 +408,29 @@ func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 	}
 	slices.Sort(extKeys)
 
+	var looseBytes int64
 	for _, ext := range extKeys {
 		hashes := groups[ext]
 		type loaded struct {
-			h   string
-			raw []byte
+			h     string
+			raw   []byte
+			index map[uint64]int
 		}
 		items := make([]loaded, 0, len(hashes))
 		for _, h := range hashes {
+			if st, serr := os.Stat(filepath.Join(vcsDir(root), "objects", h[:2], h[2:])); serr == nil {
+				looseBytes += st.Size()
+			}
 			raw, err := vcsReadBlob(root, h)
 			if err != nil {
 				continue
 			}
 			items = append(items, loaded{h: h, raw: raw})
 		}
-		// Sort largest-first inside extension bucket; pick smallest encoding (base vs delta).
+		// Sort largest-first inside extension bucket; try a sliding window of up to 8 base items.
 		sort.Slice(items, func(i, j int) bool { return len(items[i].raw) > len(items[j].raw) })
-		var baseItem *loaded
+		const deltaWindow = 8
+		bases := make([]*loaded, 0, deltaWindow)
 		for i := range items {
 			it := &items[i]
 			rawTotal += int64(len(it.raw))
@@ -337,12 +440,22 @@ func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 			}
 			chosenEnc := fullEnc
 			chosenBase := ""
-			if baseItem != nil && len(it.raw) > 0 && len(baseItem.raw) > 0 {
-				delta := encodeDeltaV2(baseItem.raw, it.raw)
-				deltaEnc, err := gzipBytes(delta)
-				if err == nil && len(deltaEnc)+48 < len(fullEnc) {
-					chosenEnc = deltaEnc
-					chosenBase = baseItem.h
+			if len(it.raw) > 0 {
+				for _, b := range bases {
+					if len(b.raw) == 0 || len(b.raw) > len(it.raw)*8 {
+						continue
+					}
+					if b.index == nil {
+						b.index = buildChunkIndex(b.raw)
+					}
+					delta := encodeDeltaV2WithIndex(b.raw, it.raw, b.index)
+					deltaEnc, err := gzipBytes(delta)
+					if err == nil && len(deltaEnc)+45 < len(chosenEnc) {
+						chosenEnc = deltaEnc
+						chosenBase = b.h
+					}
+				}
+				if chosenBase != "" {
 					deltaCount++
 				}
 			}
@@ -357,7 +470,10 @@ func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 			}
 			packedBlobs = append(packedBlobs, it.h)
 			if chosenBase == "" {
-				baseItem = it
+				if len(bases) >= deltaWindow {
+					bases = bases[1:]
+				}
+				bases = append(bases, it)
 			}
 		}
 	}
@@ -368,12 +484,28 @@ func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 	packID := hex.EncodeToString(idSum[:16])
 	idx.Version = 2
 	idx.PackFile = "pack-" + packID + ".slpk"
+	idxBytes, err := encodePackIndexV2(idx)
+	if err != nil {
+		return nil, err
+	}
+	if !force && looseBytes > 0 && int64(packBuf.Len()+len(idxBytes)) >= looseBytes {
+		return map[string]any{
+			"blobs":       len(packedBlobs),
+			"deltas":      deltaCount,
+			"pruned":      0,
+			"skipped":     true,
+			"reason":      "loose objects are already smaller than pack+index",
+			"loose_bytes": looseBytes,
+			"raw_bytes":   rawTotal,
+			"pack_bytes":  packBuf.Len() + len(idxBytes),
+			"ratio":       fmt.Sprintf("%.2fx", float64(max(int64(1), rawTotal))/float64(max(1, packBuf.Len()+len(idxBytes)))),
+		}, nil
+	}
 	packPath := filepath.Join(vcsPacksDir(root), idx.PackFile)
 	idxPath := filepath.Join(vcsPacksDir(root), "pack-"+packID+".idx")
 	if err := vcsWriteAtomic(packPath, packBuf.Bytes(), 0600); err != nil {
 		return nil, err
 	}
-	idxBytes, _ := json.Marshal(idx)
 	if err := vcsWriteAtomic(idxPath, idxBytes, 0600); err != nil {
 		return nil, err
 	}
@@ -394,16 +526,19 @@ func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 		}
 	}
 	return map[string]any{
-		"pack_id":    packID,
-		"pack_file":  idx.PackFile,
-		"version":    2,
-		"blobs":      len(packedBlobs),
-		"deltas":     deltaCount,
-		"pruned":     pruned,
-		"raw_bytes":  rawTotal,
-		"pack_bytes": packBuf.Len(),
-		"ratio":      fmt.Sprintf("%.2fx", float64(max(int64(1), rawTotal))/float64(max(1, packBuf.Len()))),
-		"verified":   verify || prune,
+		"pack_id":     packID,
+		"pack_file":   idx.PackFile,
+		"version":     2,
+		"index_fmt":   "SLIX2",
+		"blobs":       len(packedBlobs),
+		"deltas":      deltaCount,
+		"pruned":      pruned,
+		"skipped":     false,
+		"loose_bytes": looseBytes,
+		"raw_bytes":   rawTotal,
+		"pack_bytes":  packBuf.Len() + len(idxBytes),
+		"ratio":       fmt.Sprintf("%.2fx", float64(max(int64(1), rawTotal))/float64(max(1, packBuf.Len()+len(idxBytes)))),
+		"verified":    verify || prune,
 	}, nil
 }
 
@@ -560,19 +695,24 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		}
 		verify, _ := c.Flags().GetBool("verify")
 		prune, _ := c.Flags().GetBool("prune")
+		force, _ := c.Flags().GetBool("force")
 		var res map[string]any
 		err := vcsWithLock(p.Root, func() error {
 			var e error
-			res, e = vcsPackObjects(p.Root, verify, prune)
+			res, e = vcsPackObjects(p.Root, verify, prune, force)
 			return e
 		})
 		if err != nil {
 			return err
 		}
+		if res["skipped"] == true {
+			return a.out(res, "Skipped pack: loose objects (%v B) are already smaller than pack+index (%v B); pass --force to write anyway", res["loose_bytes"], res["pack_bytes"])
+		}
 		return a.out(res, "Packed %v blob(s) (%v deltas, %v pruned): %v B -> %v B (%v)", res["blobs"], res["deltas"], res["pruned"], res["raw_bytes"], res["pack_bytes"], res["ratio"])
 	})
 	packCmd.Flags().Bool("verify", true, "Verify every packed blob's SHA-256 round-trip")
 	packCmd.Flags().Bool("prune", false, "Remove loose objects after verifying pack integrity")
+	packCmd.Flags().Bool("force", false, "Write pack even when loose objects are smaller")
 
 	// snap reflog [--limit N]
 	reflogCmd := a.projectCommand(grp, "reflog", "Inspect snapshot HEAD history as HEAD@{n} entries", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
@@ -849,6 +989,7 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 			if err := vcsWriteAtomic(filepath.Join(metaDir, "worktree.json"), ptr, 0600); err != nil {
 				return err
 			}
+			vcsClearWorktreeCache(target)
 			list := vcsLoadWorktrees(p.Root)
 			list = append(list, worktreeEntry{Name: filepath.Base(target), Path: target, Branch: br, At: time.Now().UTC().Format(time.RFC3339)})
 			if err := vcsSaveWorktrees(p.Root, list); err != nil {
@@ -902,6 +1043,7 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		if err := os.RemoveAll(target); err != nil {
 			return err
 		}
+		vcsClearWorktreeCache(target)
 		if err := vcsSaveWorktrees(p.Root, kept); err != nil {
 			return err
 		}
