@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check formatting
+        shell: bash
+        run: |
+          unfmt=$(gofmt -l .)
+          if [ -n "$unfmt" ]; then
+            echo "Unformatted files:"
+            echo "$unfmt"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test (race on Linux/macOS)
+        if: runner.os != 'Windows'
+        run: go test -count=1 -race ./...
+
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: go test -count=1 ./...
+
+      - name: Build binaries
+        shell: bash
+        run: |
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          go build -o "siltpm${ext}" ./cmd/siltpm
+          go build -o "siltpmd${ext}" ./cmd/siltpmd
+          "./siltpm${ext}" --version
+          "./siltpm${ext}" doctor --json
+
+  postgres-sync:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: siltpm
+          POSTGRES_PASSWORD: siltpm_ci_password
+          POSTGRES_DB: siltpm
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test team server against PostgreSQL 17
+        env:
+          SILTPM_TEST_POSTGRES: postgres://siltpm:siltpm_ci_password@127.0.0.1:5432/siltpm?sslmode=disable
+        run: go test -count=1 -v ./internal/team

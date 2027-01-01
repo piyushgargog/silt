@@ -68,7 +68,7 @@ The server never receives:
 
 ## Sync guarantees
 
-- **Three-way merge:** Independent field edits (e.g., due date + assignee) merge automatically after revalidating invariants (no cycles, no blocked completed tasks). Contradictory statuses or fields stop and require explicit `siltpm resolve --revision N --take local|remote`.
+- **Three-way merge:** Independent field edits (e.g., due date + assignee) merge automatically after revalidating invariants (no cycles, no blocked completed tasks). Contradictory statuses, fields, or delete-vs-edit tombstones stop and require explicit `siltpm resolve --revision N --take local|remote`.
 - **Offline outbox & idempotent replay:** When a push fails because the server is unreachable (exit `6`), the snapshot is queued in local SQLite (`outbox`) with a stable UUID `op_id`. The next `siltpm sync` replays it via `POST /v1/projects/{id}/operations`; retries deduplicate on `(project, actor, op_id)` with zero duplicate revisions.
 - **Shared task leases:** Coordinating claims across machines requires matching the current server revision (`412` if sync required, `409` on lease conflict/expiry). Local runs or claims must finish or be released before syncing.
 

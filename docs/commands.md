@@ -49,6 +49,8 @@ All commands support global flags:
 | `siltpm unblock TASK` | Remove a manual block |
 | `siltpm depend TASK PREREQ` | Add a prerequisite (cycle detection enforced across nesting + deps) |
 | `siltpm assign TASK PERSON` | Assign a task (`-` to clear) |
+| `siltpm remove TASK --yes` | Soft-delete a task (keeps tombstone for safe team sync; rejects if subtasks or dependents exist) |
+| `siltpm plan-ai OBJECTIVE [--agent A] [--apply]` | Convert an objective into a validated task graph (preview unless `--apply`) |
 | `siltpm status [--tag T] [--state S]` | Project task list and progress |
 | `siltpm resume` | Status + latest project memory + recent events + next task |
 | `siltpm next` | Single highest-priority actionable task |

@@ -95,7 +95,7 @@ func (p *Project) urgency(t *Task, now time.Time) (float64, []string) {
 func (p *Project) readyItems(now time.Time, tag string) []UrgencyItem {
 	var items []UrgencyItem
 	for _, t := range p.Tasks {
-		if t.Run != "" || len(p.children(t.ID)) > 0 {
+		if t.Deleted != nil || t.Run != "" || len(p.children(t.ID)) > 0 {
 			continue
 		}
 		if tag != "" && !slices.Contains(t.Tags, tag) {
@@ -149,7 +149,7 @@ func (a *App) plusViewCommands(root *cobra.Command) {
 		cols := map[string][]string{"READY": {}, "ACTIVE": {}, "REVIEW": {}, "BLOCKED": {}, "DONE": {}}
 		order := []string{"READY", "ACTIVE", "REVIEW", "BLOCKED", "DONE"}
 		for _, t := range p.Tasks {
-			if len(p.children(t.ID)) > 0 {
+			if t.Deleted != nil || len(p.children(t.ID)) > 0 {
 				continue
 			}
 			if tag != "" && !slices.Contains(t.Tags, tag) {
@@ -231,7 +231,7 @@ func (a *App) plusViewCommands(root *cobra.Command) {
 		counts := map[string]int{}
 		remaining := 0
 		for _, t := range p.Tasks {
-			if len(p.children(t.ID)) > 0 {
+			if t.Deleted != nil || len(p.children(t.ID)) > 0 {
 				continue
 			}
 			if t.State == "done" && t.Completed != nil {

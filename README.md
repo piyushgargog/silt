@@ -58,6 +58,7 @@ siltpm start T1
 siltpm snap save "before nav fix" --task T1
 siltpm done T1
 siltpm resume                 # pick up where you left off
+siltpm snap publish "msg"     # snapshot + commit + push to GitHub in one command
 siltpm                        # cross-project dashboard
 ```
 

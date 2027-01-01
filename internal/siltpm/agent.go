@@ -209,8 +209,12 @@ func (a *App) delegate(p *Project, t *Task, c *cobra.Command, provider adapter) 
 	agent, _ := c.Flags().GetString("agent")
 	file, _ := c.Flags().GetString("file")
 	limit, _ := c.Flags().GetDuration("timeout")
+	maxAttempts, _ := c.Flags().GetInt("max-attempts")
 	if limit <= 0 || limit > 30*time.Minute {
 		return fmt.Errorf("use a timeout up to 30m")
+	}
+	if err := a.enforceAttemptBudget(p.ID, t.ID, maxAttempts); err != nil {
+		return err
 	}
 	if p.State != "active" {
 		return fail(4, "reopen the project before delegating")
@@ -314,6 +318,9 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		}
 		r.Proof = ""
 		return a.out(r, "%s · %s · %s\n%s\n%s", t.ID, r.State, r.File, r.Output, r.Detail)
+	}
+	if t.Deleted != nil {
+		return fail(3, "task %s was removed", t.ID)
 	}
 	if e := t.writable(a.token); e != nil {
 		return e

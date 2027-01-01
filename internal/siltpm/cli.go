@@ -175,6 +175,7 @@ func (a *App) commands() *cobra.Command {
 			x.Flags().Bool("with-context", false, "Include a brief with nonprivate project memory")
 			x.Flags().String("file", "", "One project-relative UTF-8 file to propose edits for")
 			x.Flags().Duration("timeout", 3*time.Minute, "Time limit")
+			x.Flags().Int("max-attempts", 0, "Maximum run attempts allowed for this task (0 = unlimited)")
 		}
 		if name == "verify" {
 			x.Flags().String("answer", "", "Manual evidence for a required text check")
@@ -198,6 +199,34 @@ func (a *App) commands() *cobra.Command {
 	for _, key := range []string{"current", "target", "manual", "set"} {
 		f.Float64(key, 0, map[string]string{"current": "Numeric value", "target": "Goal", "manual": "Manual mode percent", "set": "Override displayed percent until reset"}[key])
 	}
+	a.projectCommand(root, "remove TASK", "Soft-delete a task (keeps tombstone for safe team sync)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+		if ok, _ := c.Flags().GetBool("yes"); !ok {
+			return fail(5, "pass --yes to remove task %s", args[0])
+		}
+		t := p.task(args[0])
+		if t == nil || t.Deleted != nil {
+			return fail(3, "unknown task %s", args[0])
+		}
+		if e := t.writable(a.token); e != nil {
+			return e
+		}
+		if t.Run != "" {
+			return fail(4, "cancel or reject the active run on %s first", t.ID)
+		}
+		if len(p.children(t.ID)) > 0 {
+			return fail(4, "remove subtasks of %s first", t.ID)
+		}
+		for _, other := range p.Tasks {
+			if other.Deleted == nil && slices.Contains(other.After, t.ID) {
+				return fail(4, "task %s still depends on %s", other.ID, t.ID)
+			}
+		}
+		now := time.Now().UTC()
+		t.Deleted = &now
+		t.Lease = nil
+		return a.change(p, "Removed "+t.ID, t)
+	}).Flags().Bool("yes", false, "Confirm removal")
+	a.plannerCommands(root)
 	a.memoryCommands(root)
 	a.bridgeCommands(root)
 	a.runCommands(root)

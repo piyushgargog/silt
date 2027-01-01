@@ -72,9 +72,14 @@ siltpm snap squash 4 "Implement auth flow"
 
 # Bridge directly into one clean Git commit with a Silt-Snapshot trailer
 siltpm snap to-git "Implement auth flow"
+
+# One command: snapshot + auto-ignore .siltpm/ + commit + push to GitHub
+siltpm snap publish "Implement auth flow"
+siltpm snap publish "Implement auth flow" --dry-run
+siltpm snap to-git "Implement auth flow" --push
 ```
 
-Pass `--no-add` to `siltpm snap to-git` if you want to commit only already-staged Git changes.
+Pass `--no-add` to `siltpm snap to-git` or `siltpm snap publish` if you want to commit only already-staged Git changes. `publish` also ensures `/.siltpm/` is listed in `.gitignore` so local VCS objects never leak to GitHub.
 
 ## Conflicts & safe restore
 

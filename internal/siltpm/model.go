@@ -35,6 +35,7 @@ type Task struct {
 	Milestone                                                        bool
 	After, Tags                                                      []string
 	Completed                                                        *time.Time
+	Deleted                                                          *time.Time `json:",omitempty"`
 }
 
 // Indexes live for one CLI invocation and are never persisted.
@@ -62,7 +63,13 @@ func (p *Project) task(id string) *Task {
 }
 func (p *Project) children(id string) []*Task {
 	p.index()
-	return p.byParent[id]
+	var active []*Task
+	for _, t := range p.byParent[id] {
+		if t.Deleted == nil {
+			active = append(active, t)
+		}
+	}
+	return active
 }
 func (p *Project) add(title string) *Task {
 	t := &Task{ID: fmt.Sprintf("T%d", len(p.Tasks)+1), UID: uuid.NewString(), Title: strings.TrimSpace(title), State: "ready", Weight: 1, Priority: "normal"}
@@ -122,6 +129,9 @@ func (p *Project) validate() error {
 		return nil
 	}
 	for _, t := range p.Tasks {
+		if t.Deleted != nil {
+			continue
+		}
 		if strings.HasPrefix(t.Check, "regex:") {
 			pattern := strings.TrimPrefix(t.Check, "regex:")
 			if _, err := regexp.Compile(pattern); err != nil || pattern == "" {
@@ -232,6 +242,9 @@ func (p *Project) progress() Progress {
 	case "milestones":
 		var count, done int
 		for _, t := range p.Tasks {
+			if t.Deleted != nil {
+				continue
+			}
 			if t.Milestone {
 				count++
 				if t.State == "done" {
@@ -244,7 +257,13 @@ func (p *Project) progress() Progress {
 			n = 100 * float64(done) / float64(count)
 		}
 	default:
-		defined = len(p.Tasks) > 0
+		live := 0
+		for _, t := range p.Tasks {
+			if t.Deleted == nil {
+				live++
+			}
+		}
+		defined = live > 0
 		n = avg(p.children("")) * 100
 	}
 	if defined {
@@ -285,6 +304,9 @@ func (p *Project) next() *Task {
 		return fmt.Sprintf("%t%s%d", t.State != "active", due, priority(t.Priority))
 	}
 	for _, t := range p.Tasks {
+		if t.Deleted != nil {
+			continue
+		}
 		if t.Run == "" && slices.Contains([]string{"ready", "active", "failed"}, p.status(t)) && (out == nil || key(t) < key(out)) {
 			out = t
 		}

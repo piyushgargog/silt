@@ -73,7 +73,7 @@ func (a *App) dashboard(all bool) error {
 			d.Attention = append(d.Attention, p.Name+" · quiet for 14+ days")
 		}
 		for _, t := range p.Tasks {
-			if t.State == "done" {
+			if t.Deleted != nil || t.State == "done" {
 				continue
 			}
 			line := p.Name + "  " + t.ID + "  " + t.Title
@@ -151,6 +151,9 @@ func (a *App) show(p *Project, c *cobra.Command, args []string) error {
 	tag, _ := c.Flags().GetString("tag")
 	state, _ := c.Flags().GetString("state")
 	for _, t := range p.Tasks {
+		if t.Deleted != nil {
+			continue
+		}
 		if tag != "" && !slices.Contains(t.Tags, tag) || state != "" && state != p.status(t) {
 			continue
 		}
