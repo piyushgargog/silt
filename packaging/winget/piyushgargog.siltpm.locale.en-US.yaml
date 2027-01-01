@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: piyushgargog.siltpm
+PackageVersion: REPLACE_WITH_VERSION
+PackageLocale: en-US
+Publisher: piyushgargog
+PublisherUrl: https://github.com/piyushgargog/silt
+PackageName: Silt (siltpm)
+PackageUrl: https://github.com/piyushgargog/silt
+License: MIT
+ShortDescription: Local-first terminal project manager with agent-native snapshot VCS, MCP, and optional team sync.
+Tags:
+  - project-manager
+  - vcs
+  - cli
+  - ai-agents
+  - mcp
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

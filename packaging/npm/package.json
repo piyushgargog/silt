@@ -1,0 +1,35 @@
+{
+  "name": "siltpm",
+  "version": "0.0.0-dev",
+  "description": "Silt (CLI: siltpm) — local-first terminal project manager with agent-native snapshot VCS, MCP, and optional team sync",
+  "license": "MIT",
+  "homepage": "https://github.com/piyushgargog/silt",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/piyushgargog/silt.git"
+  },
+  "bin": {
+    "siltpm": "bin/siltpm.js",
+    "siltpmd": "bin/siltpmd.js"
+  },
+  "scripts": {
+    "postinstall": "node install.js"
+  },
+  "files": [
+    "bin/",
+    "install.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "silt",
+    "siltpm",
+    "project-manager",
+    "vcs",
+    "ai-agents",
+    "mcp",
+    "cli"
+  ]
+}

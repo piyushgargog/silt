@@ -1,0 +1,7 @@
+.git
+.siltpm
+dist
+*.exe
+*.db
+*.db-wal
+*.db-shm

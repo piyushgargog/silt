@@ -23,10 +23,31 @@ flowchart LR
 
 ### Install
 
+See [docs/install.md](docs/install.md) for all installers, package managers, and release status.
+
 ```powershell
+# Go (works immediately from main)
 go install github.com/piyushgargog/silt/cmd/siltpm@latest
 go install github.com/piyushgargog/silt/cmd/siltpmd@latest   # optional team sync server
+
+# Windows PowerShell one-liner (after first v* release tag)
+irm https://raw.githubusercontent.com/piyushgargog/silt/main/install.ps1 | iex
+
+# Linux & macOS curl one-liner (after first v* release tag)
+curl -fsSL https://raw.githubusercontent.com/piyushgargog/silt/main/install.sh | sh
+
+# npm / npx (packaging/npm)        · pip / pipx / uv (packaging/pypi)
+npm install -g siltpm              # or: pipx install siltpm
+
+# Scoop / Homebrew (from release assets)
+scoop install https://github.com/piyushgargog/silt/releases/latest/download/siltpm.json
+brew install https://github.com/piyushgargog/silt/releases/latest/download/siltpm.rb
+
+# Docker (local build)
+docker build -t siltpm . && docker run --rm -it -v "${PWD}:/work" siltpm --help
 ```
+
+Windows GUI Setup `.exe` (Inno Setup script in `packaging/windows/siltpm.iss`) and Winget manifests (`packaging/winget/`) are also generated on every tagged release.
 
 Or build from source:
 
@@ -34,13 +55,6 @@ Or build from source:
 git clone https://github.com/piyushgargog/silt.git
 cd silt
 go install ./cmd/siltpm
-go build -o siltpmd.exe ./cmd/siltpmd
-```
-
-Or build binaries locally:
-
-```powershell
-go build -o siltpm.exe ./cmd/siltpm
 go build -o siltpmd.exe ./cmd/siltpmd
 ```
 
