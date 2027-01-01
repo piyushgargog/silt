@@ -1,0 +1,488 @@
+package siltpm
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const vcsMaxFileSize = 50 << 20 // 50 MiB per tracked file blob
+
+// vcsSnapshot is an immutable content-addressed snapshot of the project tree,
+// linked directly to a Silt task and agent actor without needing Git commits.
+type vcsSnapshot struct {
+	ID      string            `json:"id"`
+	Parent  string            `json:"parent,omitempty"`
+	Parents []string          `json:"parents,omitempty"`
+	Branch  string            `json:"branch"`
+	Task    string            `json:"task,omitempty"`
+	Agent   string            `json:"agent,omitempty"`
+	Message string            `json:"message"`
+	At      string            `json:"at"`
+	Tree    map[string]string `json:"tree"`            // slash-separated relpath -> sha256 hex
+	Modes   map[string]uint32 `json:"modes,omitempty"` // optional POSIX file modes (e.g., 0755)
+}
+
+func (s vcsSnapshot) allParents() []string {
+	if len(s.Parents) > 0 {
+		return s.Parents
+	}
+	if s.Parent != "" {
+		return []string{s.Parent}
+	}
+	return nil
+}
+
+type vcsOp struct {
+	At      string `json:"at"`
+	Action  string `json:"action"`
+	Branch  string `json:"branch,omitempty"`
+	SnapID  string `json:"snap_id,omitempty"`
+	Details string `json:"details,omitempty"`
+}
+
+func vcsDir(root string) string { return filepath.Join(root, ".siltpm", "vcs") }
+
+func vcsInit(root string) error {
+	base := vcsDir(root)
+	for _, sub := range []string{"objects", "snapshots", "refs"} {
+		if err := os.MkdirAll(filepath.Join(base, sub), 0700); err != nil {
+			return err
+		}
+	}
+	headPath := filepath.Join(base, "HEAD")
+	if _, err := os.Stat(headPath); os.IsNotExist(err) {
+		return os.WriteFile(headPath, []byte("main\n"), 0600)
+	}
+	return nil
+}
+
+func vcsHead(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(vcsDir(root), "HEAD"))
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(string(b))
+	if name == "" {
+		name = "main"
+	}
+	return name, nil
+}
+
+func vcsRefPath(root, branch string) (string, error) {
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.Contains(branch, "..") || strings.ContainsAny(branch, "\\:*?\"<>| \t\r\n") || strings.HasPrefix(branch, "/") || strings.HasSuffix(branch, "/") {
+		return "", fmt.Errorf("invalid branch name %q", branch)
+	}
+	return filepath.Join(vcsDir(root), "refs", filepath.FromSlash(branch)), nil
+}
+
+func vcsBranchTip(root, branch string) string {
+	p, err := vcsRefPath(root, branch)
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func vcsSetBranchTip(root, branch, snapID string) error {
+	p, err := vcsRefPath(root, branch)
+	if err != nil {
+		return err
+	}
+	return vcsWriteAtomic(p, []byte(snapID+"\n"), 0600)
+}
+
+func vcsAppendOp(root string, op vcsOp) {
+	op.At = time.Now().UTC().Format(time.RFC3339Nano)
+	data, err := json.Marshal(op)
+	if err != nil {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(vcsDir(root), "oplog.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(data, '\n'))
+}
+
+// vcsWriteBlob stores blobs gzip-compressed addressed by the uncompressed SHA-256.
+func vcsWriteBlob(root string, data []byte) (string, error) {
+	sum := sha256.Sum256(data)
+	h := hex.EncodeToString(sum[:])
+	dir := filepath.Join(vcsDir(root), "objects", h[:2])
+	dst := filepath.Join(dir, h[2:])
+	if _, err := os.Stat(dst); err == nil {
+		return h, nil
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		return "", err
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	return h, vcsWriteAtomic(dst, buf.Bytes(), 0600)
+}
+
+// vcsReadBlob transparently reads both gzip-compressed and legacy raw blobs.
+func vcsReadBlob(root, h string) ([]byte, error) {
+	if len(h) != 64 {
+		return nil, fmt.Errorf("invalid blob hash %q", h)
+	}
+	raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", h[:2], h[2:]))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		return io.ReadAll(io.LimitReader(zr, vcsMaxFileSize+1))
+	}
+	return raw, nil
+}
+
+func vcsShouldSkip(rel string) bool {
+	slash := filepath.ToSlash(rel)
+	parts := strings.Split(slash, "/")
+	if len(parts) == 0 {
+		return false
+	}
+	switch parts[0] {
+	case ".git", ".siltpm", ".silt":
+		return true
+	}
+	base := parts[len(parts)-1]
+	if strings.HasSuffix(base, ".db") || strings.HasSuffix(base, ".db-shm") || strings.HasSuffix(base, ".db-wal") {
+		return true
+	}
+	return false
+}
+
+// vcsScanTreeWithModes hashes eligible regular files respecting built-in
+// exclusions plus nested .gitignore and .siltpmignore rules, capturing mode bits.
+func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[string]uint32, error) {
+	ig := loadVCSIgnore(root)
+	tree := map[string]string{}
+	modes := map[string]uint32{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		slash := filepath.ToSlash(rel)
+		if vcsShouldSkip(slash) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if ig.match(slash, true) {
+				return filepath.SkipDir
+			}
+			// Load nested ignore rules scoped to this directory.
+			ig.loadDir(root, slash)
+			return nil
+		}
+		if ig.match(slash, false) {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > vcsMaxFileSize {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if writeBlobs {
+			h, err := vcsWriteBlob(root, data)
+			if err != nil {
+				return err
+			}
+			tree[slash] = h
+		} else {
+			sum := sha256.Sum256(data)
+			tree[slash] = hex.EncodeToString(sum[:])
+		}
+		if perm := info.Mode().Perm(); perm&0111 != 0 {
+			modes[slash] = uint32(perm)
+		}
+		return nil
+	})
+	return tree, modes, err
+}
+
+func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
+	tree, _, err := vcsScanTreeWithModes(root, writeBlobs)
+	return tree, err
+}
+
+func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, agent, message string, tree map[string]string, modes map[string]uint32) (vcsSnapshot, error) {
+	if err := vcsInit(root); err != nil {
+		return vcsSnapshot{}, err
+	}
+	if branch == "" {
+		var err error
+		branch, err = vcsHead(root)
+		if err != nil {
+			return vcsSnapshot{}, err
+		}
+	}
+	parent := ""
+	if len(parents) > 0 {
+		parent = parents[0]
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rawID := sha256.Sum256([]byte(fmt.Sprintf("%s|%v|%s|%s|%s|%v", branch, parents, taskID, agent, now, tree)))
+	id := "s" + hex.EncodeToString(rawID[:])[:11]
+	snap := vcsSnapshot{
+		ID: id, Parent: parent, Parents: parents, Branch: branch,
+		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree, Modes: modes,
+	}
+	data, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return vcsSnapshot{}, err
+	}
+	if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
+		return vcsSnapshot{}, err
+	}
+	if err = vcsSetBranchTip(root, branch, id); err != nil {
+		return vcsSnapshot{}, err
+	}
+	return snap, nil
+}
+
+func vcsCreateSnapshot(root, branch, taskID, agent, message string) (vcsSnapshot, error) {
+	var snap vcsSnapshot
+	err := vcsWithLock(root, func() error {
+		return vcsCreateSnapshotLocked(root, branch, taskID, agent, message, &snap)
+	})
+	return snap, err
+}
+
+func vcsCreateSnapshotLocked(root, branch, taskID, agent, message string, out *vcsSnapshot) error {
+	if err := vcsInit(root); err != nil {
+		return err
+	}
+	if branch == "" {
+		var err error
+		branch, err = vcsHead(root)
+		if err != nil {
+			return err
+		}
+	}
+	tree, modes, err := vcsScanTreeWithModes(root, true)
+	if err != nil {
+		return err
+	}
+	var parents []string
+	if tip := vcsBranchTip(root, branch); tip != "" {
+		parents = []string{tip}
+	}
+	snap, err := vcsSaveSnapshotObj(root, branch, parents, taskID, agent, message, tree, modes)
+	if err != nil {
+		return err
+	}
+	vcsAppendOp(root, vcsOp{Action: "save", Branch: branch, SnapID: snap.ID, Details: snap.Message})
+	*out = snap
+	return nil
+}
+
+// vcsAutoSnapshot quietly captures a recovery point around agent delegation/approval.
+func vcsAutoSnapshot(root, taskID, agent, message string) {
+	if root == "" {
+		return
+	}
+	_, _ = vcsCreateSnapshot(root, "", taskID, agent, message)
+}
+
+func vcsLoadSnapshot(root, id string) (vcsSnapshot, error) {
+	var snap vcsSnapshot
+	id = strings.TrimSpace(id)
+	if id == "" || strings.Contains(id, "..") || strings.ContainsRune(id, '\\') {
+		return snap, fail(3, "invalid snapshot ID %q", id)
+	}
+	// Resolve branch lane names (including slashes like agent/feat) before snapshot IDs.
+	var path string
+	if tip := vcsBranchTip(root, id); tip != "" {
+		path = filepath.Join(vcsDir(root), "snapshots", tip+".json")
+	} else {
+		if strings.ContainsRune(id, '/') {
+			return snap, fail(3, "lane or snapshot %q not found", id)
+		}
+		path = filepath.Join(vcsDir(root), "snapshots", id+".json")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return snap, fail(3, "snapshot %q not found", id)
+	}
+	if err = json.Unmarshal(data, &snap); err != nil {
+		return snap, err
+	}
+	return snap, nil
+}
+
+// vcsFindLCA finds the most recent common ancestor snapshot between two tips.
+func vcsFindLCA(root, aID, bID string) (string, error) {
+	ancA := map[string]bool{}
+	queue := []string{aID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || ancA[cur] {
+			continue
+		}
+		ancA[cur] = true
+		s, err := vcsLoadSnapshot(root, cur)
+		if err != nil {
+			continue
+		}
+		queue = append(queue, s.allParents()...)
+	}
+	visited := map[string]bool{}
+	queue = []string{bID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || visited[cur] {
+			continue
+		}
+		if ancA[cur] {
+			return cur, nil
+		}
+		visited[cur] = true
+		s, err := vcsLoadSnapshot(root, cur)
+		if err != nil {
+			continue
+		}
+		queue = append(queue, s.allParents()...)
+	}
+	return "", nil
+}
+
+func vcsListSnapshots(root, branch, taskID string, limit int) ([]vcsSnapshot, error) {
+	dir := filepath.Join(vcsDir(root), "snapshots")
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return []vcsSnapshot{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var all []vcsSnapshot
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var s vcsSnapshot
+		if json.Unmarshal(data, &s) != nil {
+			continue
+		}
+		if branch != "" && s.Branch != branch {
+			continue
+		}
+		if taskID != "" && !strings.EqualFold(s.Task, taskID) {
+			continue
+		}
+		all = append(all, s)
+	}
+	slices.SortFunc(all, func(a, b vcsSnapshot) int { return strings.Compare(b.At, a.At) })
+	if limit > 0 && len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
+func vcsApplyTreeWithModes(root string, target map[string]string, modes map[string]uint32) error {
+	current, err := vcsScanTree(root, false)
+	if err != nil {
+		return err
+	}
+	for rel := range current {
+		if _, keep := target[rel]; !keep {
+			_ = os.Remove(filepath.Join(root, filepath.FromSlash(rel)))
+		}
+	}
+	for rel, h := range target {
+		perm := os.FileMode(0644)
+		if m, ok := modes[rel]; ok && m != 0 {
+			perm = os.FileMode(m)
+		}
+		if current[rel] == h {
+			if perm&0111 != 0 {
+				_ = os.Chmod(filepath.Join(root, filepath.FromSlash(rel)), perm)
+			}
+			continue
+		}
+		data, err := vcsReadBlob(root, h)
+		if err != nil {
+			return fmt.Errorf("missing blob for %s: %w", rel, err)
+		}
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err = os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			return err
+		}
+		if err = vcsWriteAtomic(full, data, perm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func vcsApplyTree(root string, target map[string]string) error {
+	return vcsApplyTreeWithModes(root, target, nil)
+}
+
+func vcsListBranches(root string) ([]string, error) {
+	refsDir := filepath.Join(vcsDir(root), "refs")
+	var out []string
+	err := filepath.WalkDir(refsDir, func(path string, d fs.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(refsDir, path)
+		if err == nil {
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	slices.Sort(out)
+	return out, err
+}

@@ -86,6 +86,11 @@ All endpoints require `Authorization: Bearer <token>` and return `Cache-Control:
 | `POST /v1/projects/{id}/operations` | Idempotent operation submit (`op_id`, `base_rev`, `snapshot`); creates persisted conflict on stale base (`409`) |
 | `GET /v1/projects/{id}/conflicts[?status=open\|resolved]` | List persisted conflicts for the project |
 | `POST /v1/projects/{id}/conflicts/{cid}/resolve` | Resolve an open conflict (`resolution: local\|remote`, `expected_rev`) — owner/maintainer only |
+| `GET/PUT /v1/projects/{id}/vcs/blobs/{sha256}` | Fetch or upload verified SHA-256 VCS blobs (gzip or raw; member read, contributor+ write) |
+| `GET/PUT /v1/projects/{id}/vcs/snapshots/{snapID}` | Fetch or upload immutable VCS snapshot JSON objects |
+| `GET/PUT /v1/projects/{id}/vcs/refs/{branch}` | Read or fast-forward-checked update of a VCS lane tip (publishes SSE event) |
+
+Use `siltpm watch [--auto-sync]` to subscribe to `GET /v1/projects/{id}/events` directly from your terminal.
 
 ## Testing against PostgreSQL
 

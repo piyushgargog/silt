@@ -14,7 +14,7 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"siltpm/internal/team"
+	"github.com/piyushgargog/silt/internal/team"
 )
 
 func required(key string) string {

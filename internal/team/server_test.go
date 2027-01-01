@@ -3,7 +3,9 @@ package team
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"github.com/google/uuid"
@@ -208,4 +210,29 @@ func TestRevisionAPI(t *testing.T) {
 	}
 	// Resolving again returns 409.
 	postJSON("/conflicts/"+cf.ConflictID+"/resolve", "alice", resolveBody, 409)
+
+	// Verify HTTPS VCS blob, snapshot, and ref sync APIs (incl. digest check & RBAC).
+	blobData := "hello team vcs\n"
+	sum := sha256.Sum256([]byte(blobData))
+	blobHash := hex.EncodeToString(sum[:])
+	putRaw := func(path, user, body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("PUT", "https://example.org/v1/projects/"+id+"/vcs/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+user)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("PUT vcs/%s (%s): got %d want %d body=%s", path, user, w.Code, want, w.Body.String())
+		}
+	}
+	putRaw("blobs/"+blobHash, "bob", blobData, 403)
+	putRaw("blobs/"+blobHash, "joe", "wrong bytes", 400)
+	putRaw("blobs/"+blobHash, "joe", blobData, 204)
+
+	snapID := "s0123456789a"
+	snapJSON := fmt.Sprintf(`{"id":"%s","branch":"main","message":"hi","tree":{"a.txt":"%s"}}`, snapID, blobHash)
+	putRaw("refs/main", "joe", fmt.Sprintf(`{"snap_id":"%s"}`, snapID), 409) // missing snapshot
+	putRaw("snapshots/"+snapID, "joe", snapJSON, 204)
+	putRaw("refs/main", "joe", fmt.Sprintf(`{"snap_id":"%s"}`, snapID), 200)
+	putRaw("refs/main", "joe", fmt.Sprintf(`{"snap_id":"%s","expect":"stale"}`, snapID), 412)
 }

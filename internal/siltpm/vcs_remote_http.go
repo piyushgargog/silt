@@ -1,0 +1,204 @@
+package siltpm
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+func (h endpoint) vcsURL(projectID, rel string) string {
+	return h.server + "/v1/projects/" + projectID + "/vcs/" + rel
+}
+
+func (h endpoint) vcsDo(method, fullURL, contentType string, body []byte) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, fullURL, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+h.token)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	res, err := h.client.Do(req)
+	if err != nil {
+		return 0, nil, fail(6, "team VCS unavailable: %v", err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
+	return res.StatusCode, data, err
+}
+
+func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSnapshot, int, int, error) {
+	tipID := vcsBranchTip(root, branch)
+	if tipID == "" {
+		return vcsSnapshot{}, 0, 0, fail(3, "lane %q has no snapshots", branch)
+	}
+	code, data, err := h.vcsDo("GET", h.vcsURL(projectID, "refs/"+branch), "", nil)
+	if err != nil {
+		return vcsSnapshot{}, 0, 0, err
+	}
+	remoteTip := ""
+	if code == 200 {
+		var r struct {
+			SnapID string `json:"snap_id"`
+		}
+		_ = json.Unmarshal(data, &r)
+		remoteTip = r.SnapID
+	} else if code != 404 {
+		return vcsSnapshot{}, 0, 0, fail(5, "remote ref check failed (%d)", code)
+	}
+	if remoteTip != "" && remoteTip != tipID && !force && !vcsIsAncestor(root, remoteTip, tipID) {
+		return vcsSnapshot{}, 0, 0, fail(4, "non-fast-forward remote ref %s=%s; pull first or pass --force", branch, remoteTip)
+	}
+	seen := map[string]bool{}
+	queue := []string{tipID}
+	snaps, blobs := 0, 0
+	var tipSnap vcsSnapshot
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || seen[cur] || cur == remoteTip {
+			continue
+		}
+		seen[cur] = true
+		snap, err := vcsLoadSnapshot(root, cur)
+		if err != nil {
+			return vcsSnapshot{}, snaps, blobs, err
+		}
+		if cur == tipID {
+			tipSnap = snap
+		}
+		for _, hash := range snap.Tree {
+			raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:]))
+			if err != nil {
+				return vcsSnapshot{}, snaps, blobs, err
+			}
+			sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "blobs/"+hash), "application/octet-stream", raw)
+			if err != nil {
+				return vcsSnapshot{}, snaps, blobs, err
+			}
+			if sc != 204 {
+				return vcsSnapshot{}, snaps, blobs, fail(5, "blob upload failed (%d)", sc)
+			}
+			blobs++
+		}
+		snapRaw, _ := json.MarshalIndent(snap, "", "  ")
+		sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "snapshots/"+snap.ID), "application/json", snapRaw)
+		if err != nil {
+			return vcsSnapshot{}, snaps, blobs, err
+		}
+		if sc != 204 {
+			return vcsSnapshot{}, snaps, blobs, fail(5, "snapshot upload failed (%d)", sc)
+		}
+		snaps++
+		queue = append(queue, snap.allParents()...)
+	}
+	if tipSnap.ID == "" {
+		tipSnap, _ = vcsLoadSnapshot(root, tipID)
+	}
+	refBody, _ := json.Marshal(map[string]string{"snap_id": tipID, "expect": remoteTip})
+	sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "refs/"+branch), "application/json", refBody)
+	if err != nil {
+		return tipSnap, snaps, blobs, err
+	}
+	if sc != 200 {
+		return tipSnap, snaps, blobs, fail(4, "remote ref update failed (%d)", sc)
+	}
+	return tipSnap, snaps, blobs, nil
+}
+
+func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSnapshot, int, int, error) {
+	if err := vcsInit(root); err != nil {
+		return vcsSnapshot{}, 0, 0, err
+	}
+	code, data, err := h.vcsDo("GET", h.vcsURL(projectID, "refs/"+branch), "", nil)
+	if err != nil {
+		return vcsSnapshot{}, 0, 0, err
+	}
+	if code == 404 {
+		return vcsSnapshot{}, 0, 0, fail(3, "remote lane %q not found", branch)
+	}
+	if code != 200 {
+		return vcsSnapshot{}, 0, 0, fail(5, "remote ref fetch failed (%d)", code)
+	}
+	var ref struct {
+		SnapID string `json:"snap_id"`
+	}
+	if err = json.Unmarshal(data, &ref); err != nil || ref.SnapID == "" {
+		return vcsSnapshot{}, 0, 0, fmt.Errorf("invalid remote ref response")
+	}
+	seen := map[string]bool{}
+	queue := []string{ref.SnapID}
+	snaps, blobs := 0, 0
+	var tipSnap vcsSnapshot
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		dstSnap := filepath.Join(vcsDir(root), "snapshots", cur+".json")
+		var snap vcsSnapshot
+		if raw, err := os.ReadFile(dstSnap); err == nil && json.Unmarshal(raw, &snap) == nil {
+			if cur == ref.SnapID {
+				tipSnap = snap
+			}
+			queue = append(queue, snap.allParents()...)
+			continue
+		}
+		sc, sraw, err := h.vcsDo("GET", h.vcsURL(projectID, "snapshots/"+cur), "", nil)
+		if err != nil {
+			return tipSnap, snaps, blobs, err
+		}
+		if sc != 200 {
+			return tipSnap, snaps, blobs, fail(5, "snapshot fetch %s failed (%d)", cur, sc)
+		}
+		if err = json.Unmarshal(sraw, &snap); err != nil {
+			return tipSnap, snaps, blobs, err
+		}
+		if cur == ref.SnapID {
+			tipSnap = snap
+		}
+		for _, hash := range snap.Tree {
+			dstBlob := filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:])
+			if _, err := os.Stat(dstBlob); err == nil {
+				continue
+			}
+			bc, braw, err := h.vcsDo("GET", h.vcsURL(projectID, "blobs/"+hash), "", nil)
+			if err != nil {
+				return tipSnap, snaps, blobs, err
+			}
+			if bc != 200 {
+				return tipSnap, snaps, blobs, fail(5, "blob fetch %s failed (%d)", hash[:12], bc)
+			}
+			if err = vcsWriteAtomic(dstBlob, braw, 0600); err != nil {
+				return tipSnap, snaps, blobs, err
+			}
+			blobs++
+		}
+		if err = vcsWriteAtomic(dstSnap, sraw, 0600); err != nil {
+			return tipSnap, snaps, blobs, err
+		}
+		snaps++
+		queue = append(queue, snap.allParents()...)
+	}
+	localTip := vcsBranchTip(root, branch)
+	if localTip != "" && localTip != ref.SnapID && !force && !vcsIsAncestor(root, localTip, ref.SnapID) {
+		return tipSnap, snaps, blobs, fail(4, "non-fast-forward pull on %s (local=%s remote=%s); pass --force", branch, localTip, ref.SnapID)
+	}
+	if err = vcsSetBranchTip(root, branch, ref.SnapID); err != nil {
+		return tipSnap, snaps, blobs, err
+	}
+	_ = strings.TrimSpace
+	return tipSnap, snaps, blobs, nil
+}

@@ -421,7 +421,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		}
 		return a.out(remotes, "%s", strings.Join(lines, "\n"))
 	})
-	a.projectCommand(remGrp, "add NAME PATH", "Register a filesystem remote directory for push/pull", cobra.ExactArgs(2), func(p *Project, c *cobra.Command, args []string) error {
+	a.projectCommand(remGrp, "add NAME PATH_OR_HTTPS_URL", "Register a filesystem directory or HTTPS siltpmd remote for push/pull", cobra.ExactArgs(2), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
@@ -429,19 +429,25 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		if !validAlias.MatchString(name) {
 			return fmt.Errorf("invalid remote name %q", name)
 		}
-		abs, err := filepath.Abs(args[1])
-		if err != nil {
-			return err
-		}
-		if err = os.MkdirAll(abs, 0700); err != nil {
-			return err
+		target := args[1]
+		if strings.HasPrefix(target, "https://") {
+			target = strings.TrimRight(target, "/")
+		} else {
+			abs, err := filepath.Abs(target)
+			if err != nil {
+				return err
+			}
+			if err = os.MkdirAll(abs, 0700); err != nil {
+				return err
+			}
+			target = abs
 		}
 		remotes := vcsLoadRemotes(p.Root)
-		remotes[name] = abs
-		if err = vcsSaveRemotes(p.Root, remotes); err != nil {
+		remotes[name] = target
+		if err := vcsSaveRemotes(p.Root, remotes); err != nil {
 			return err
 		}
-		return a.out(map[string]string{"name": name, "path": abs}, "Added remote %s -> %s", name, abs)
+		return a.out(map[string]string{"name": name, "path": target}, "Added remote %s -> %s", name, target)
 	})
 	a.projectCommand(remGrp, "remove NAME", "Remove a configured snapshot remote", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
@@ -482,7 +488,16 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		var sc, bc int
 		err := vcsWithLock(p.Root, func() error {
 			var err error
-			tip, sc, bc, err = vcsCopyStore(p.Root, remoteDir, branch, force)
+			if strings.HasPrefix(remoteDir, "https://") {
+				h, cerr := configured()
+				if cerr != nil {
+					return cerr
+				}
+				h.server = strings.TrimRight(remoteDir, "/")
+				tip, sc, bc, err = vcsPushHTTP(p.Root, p.ID, branch, h, force)
+			} else {
+				tip, sc, bc, err = vcsCopyStore(p.Root, remoteDir, branch, force)
+			}
 			if err == nil {
 				vcsAppendOp(p.Root, vcsOp{Action: "push", Branch: branch, SnapID: tip.ID, Details: fmt.Sprintf("remote=%s snaps=%d blobs=%d", remoteName, sc, bc)})
 			}
@@ -520,7 +535,16 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		var sc, bc int
 		err := vcsWithLock(p.Root, func() error {
 			var err error
-			tip, sc, bc, err = vcsCopyStore(remoteDir, p.Root, branch, force)
+			if strings.HasPrefix(remoteDir, "https://") {
+				h, cerr := configured()
+				if cerr != nil {
+					return cerr
+				}
+				h.server = strings.TrimRight(remoteDir, "/")
+				tip, sc, bc, err = vcsPullHTTP(p.Root, p.ID, branch, h, force)
+			} else {
+				tip, sc, bc, err = vcsCopyStore(remoteDir, p.Root, branch, force)
+			}
 			if err != nil {
 				return err
 			}

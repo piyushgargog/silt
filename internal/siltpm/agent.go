@@ -22,6 +22,8 @@ import (
 // A provider proposes data. It never chooses which host file to write.
 type Run struct {
 	Proof                                              string `json:",omitempty"`
+	Lane                                               string `json:",omitempty"`
+	BaseSnap                                           string `json:",omitempty"`
 	ID, Task, State, File, Base, Output, Detail, Agent string
 	Started                                            time.Time
 }
@@ -405,9 +407,16 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		t.Reason = ""
 	case "delegate":
 		name, _ := c.Flags().GetString("agent")
+		maxAttempts, _ := c.Flags().GetInt("max-attempts")
 		provider, e := pickAgent(name)
 		if e != nil {
 			return e
+		}
+		if err := a.enforceAttemptBudget(p.ID, t.ID, maxAttempts); err != nil {
+			return err
+		}
+		if laneMode, _ := c.Flags().GetBool("lane"); laneMode {
+			return a.delegateLane(p, t, c, provider)
 		}
 		return a.delegate(p, t, c, provider)
 	case "verify":
@@ -480,13 +489,17 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		t.Reason = ""
 	}
 	summary := fmt.Sprintf("%s · %s · %s", t.ID, op, t.State)
-	if r != nil && r.State == "approved" {
+	if r != nil && r.State == "approved" && r.Lane != "" {
+		if _, _, err := vcsMergeLaneIntoCurrent(p.Root, r.Lane, r.Agent); err != nil {
+			return err
+		}
+	} else if r != nil && r.State == "approved" {
 		vcsAutoSnapshot(p.Root, t.ID, r.Agent, "before approve "+t.ID)
 	}
 	if e := a.save(p, summary, r); e != nil {
 		return e
 	}
-	if r != nil && r.State == "approved" {
+	if r != nil && r.State == "approved" && r.Lane == "" {
 		vcsAutoSnapshot(p.Root, t.ID, r.Agent, "approved "+t.ID)
 	}
 	if r != nil && r.Proof != "" && r.State == "approved" {

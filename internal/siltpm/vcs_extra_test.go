@@ -144,6 +144,10 @@ func TestVCSToGit(t *testing.T) {
 		t.Skip("git unavailable")
 	}
 	fixture(t)
+	t.Setenv("GIT_AUTHOR_NAME", "Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
 	git := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)

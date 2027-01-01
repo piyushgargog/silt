@@ -24,6 +24,9 @@ siltpm delegate T1 --file greeting.txt --with-context --timeout 3m --max-attempt
 siltpm plan-ai "Add user authentication with JWT" --agent claude
 siltpm plan-ai "Add user authentication with JWT" --agent claude --apply
 
+# Multi-file autonomous proposal on an isolated agent/<TASK> VCS lane (merged only on approve)
+siltpm delegate T1 --lane --files alpha.go,beta.go --with-context
+
 # Pick a specific adapter
 siltpm delegate T1 --agent agy --with-context
 siltpm delegate T1 --agent opencode
