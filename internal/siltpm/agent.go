@@ -243,6 +243,7 @@ func (a *App) delegate(p *Project, t *Task, c *cobra.Command, provider adapter) 
 		}
 		return e
 	}
+	vcsAutoSnapshot(p.Root, t.ID, agent, "before delegate "+t.ID)
 	ctx, cancel := context.WithTimeout(c.Context(), limit)
 	defer cancel()
 	output, runErr := provider.Propose(ctx, prompt, content)
@@ -472,8 +473,14 @@ func (a *App) action(p *Project, c *cobra.Command, args []string) error {
 		t.Reason = ""
 	}
 	summary := fmt.Sprintf("%s · %s · %s", t.ID, op, t.State)
+	if r != nil && r.State == "approved" {
+		vcsAutoSnapshot(p.Root, t.ID, r.Agent, "before approve "+t.ID)
+	}
 	if e := a.save(p, summary, r); e != nil {
 		return e
+	}
+	if r != nil && r.State == "approved" {
+		vcsAutoSnapshot(p.Root, t.ID, r.Agent, "approved "+t.ID)
 	}
 	if r != nil && r.Proof != "" && r.State == "approved" {
 		_, _ = p.remoteLease(t, r.Proof, "release", 0)
