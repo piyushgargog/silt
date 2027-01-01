@@ -213,7 +213,7 @@ func vcsVerifyBlobDigest(raw []byte, expectedHash string) error {
 	return nil
 }
 
-// Sparse checkout filter helpers (Scion-style selective materialization).
+// Sparse checkout filter helpers for selective path materialization.
 func vcsSparseFile(root string) string {
 	return filepath.Join(vcsDir(root), "sparse.json")
 }
@@ -296,6 +296,13 @@ func vcsReadBlob(root, h string) ([]byte, error) {
 	}
 	raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", h[:2], h[2:]))
 	if err != nil {
+		if os.IsNotExist(err) {
+			if pb, found, perr := vcsReadPackBlob(root, h); perr != nil {
+				return nil, perr
+			} else if found {
+				return pb, nil
+			}
+		}
 		return nil, err
 	}
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {

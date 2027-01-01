@@ -63,7 +63,10 @@ This file is the authoritative, terse specification for AI coding agents (Claude
 | Portfolio forecast | `siltpm portfolio --capacity 40 --json` |
 | Multi-project dispatch | `siltpm orchestrate --portfolio --budget N --apply --json` |
 | Release flow | `siltpm release create V` → `approve V` → `publish V` → `manifest V --asset F` |
-| GitHub issues / PRs / CI | `siltpm gh status` / `runs` / `issues [--import]` / `pr checks` (`--yes` on writes) |
+| GitHub issues / PRs / CI | `siltpm gh status` / `runs` / `run log-failed` / `issues [--import]` / `pr checks` (`--yes` on writes) |
+| Webhooks / automations | `siltpm webhook ingest\|listen` · `siltpm automation add\|test` |
+| Sprints / docs / dashboard | `siltpm sprint` · `siltpm doc` · `siltpm field` · `siltpm workflow` · `siltpm serve` |
+| Snapshot storage & history | `siltpm snap pack` / `worktree` / `reflog` / `renames` / `rebase-i` / `sign` / `verify` |
 | System health check | `siltpm doctor --json` |
 
 ## 5. Deep References

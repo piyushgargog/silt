@@ -17,7 +17,7 @@ import (
 )
 
 func (a *App) vcsToolsCommands(grp *cobra.Command) {
-	// 1. snap show [REF] — git-show equivalent with Merkle ID, tree_hash, metadata & diff/stat.
+	// 1. snap show [REF] — full snapshot metadata, tree hash, and diff vs parent.
 	showCmd := a.projectCommand(grp, "show [REF]", "Show full snapshot metadata, Merkle tree hash, and diff vs parent", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
@@ -171,7 +171,7 @@ func (a *App) vcsToolsCommands(grp *cobra.Command) {
 	})
 	undoCmd.Flags().Bool("hard", false, "Also restore working tree files to the parent snapshot")
 
-	// 3. snap archive [REF] --out FILE — reproducible .zip or .tar.gz export (like git archive).
+	// 3. snap archive [REF] --out FILE — reproducible .zip or .tar.gz export.
 	archCmd := a.projectCommand(grp, "archive [REF]", "Export a snapshot, tag, or lane to a clean .zip or .tar.gz archive", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")

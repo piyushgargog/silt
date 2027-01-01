@@ -207,6 +207,30 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 	if _, err = gitExec(p.Root, 2*time.Minute, "push", "--no-follow-tags", "--", remote, "HEAD:refs/heads/"+branch); err != nil {
 		return nil, err
 	}
+	// Auto-link & close matching local gh:#N tasks referenced via Fixes/Closes/Resolves #N.
+	var closedIssues []int
+	if nums := extractClosingIssues(msg); len(nums) > 0 {
+		changed := false
+		for _, n := range nums {
+			marker := fmt.Sprintf("gh:#%d", n)
+			for _, t := range p.Tasks {
+				if t.Deleted == nil && t.State != "done" {
+					for _, tag := range t.Tags {
+						if tag == marker {
+							now := time.Now().UTC()
+							t.State = "done"
+							t.Completed = &now
+							changed = true
+							closedIssues = append(closedIssues, n)
+						}
+					}
+				}
+			}
+		}
+		if changed {
+			_ = a.save(p, "Auto-closed linked GitHub issue(s) on publish", nil)
+		}
+	}
 	sha, _ := gitRead(p.Root, "rev-parse", "--short", "HEAD")
 	vcsAppendOp(p.Root, vcsOp{
 		Action:  "publish",

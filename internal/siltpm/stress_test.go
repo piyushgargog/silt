@@ -21,7 +21,7 @@ import (
 
 func TestPMStressHierarchyCyclesAndValidation(t *testing.T) {
 	fixture(t)
-	invoke(t, 0, "init", "TorturePM")
+	invoke(t, 0, "init", "StressPM")
 
 	// 6-level nesting with Unicode/emoji/Hindi titles and mixed weights.
 	invoke(t, 0, "add", "Level 1 — योजना 🚀", "--weight", "2.5")
@@ -222,7 +222,7 @@ func TestVCSStressBinaryUnicodePatchAndGitApply(t *testing.T) {
 		t.Skip("git unavailable")
 	}
 	fixture(t)
-	invoke(t, 0, "init", "TortureVCS")
+	invoke(t, 0, "init", "StressVCS")
 
 	// 1. Binary 2 MiB file + empty file + Unicode name + space name + deep nesting.
 	binData := make([]byte, 2<<20)

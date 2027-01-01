@@ -286,6 +286,7 @@ func (a *App) commands() *cobra.Command {
 	a.portfolioCommands(root)
 	a.orchestrationCommands(root)
 	a.ghBridgeCommands(root)
+	a.planningCommands(root)
 	add(root, "backup FILE", "Create a consistent backup of all local projects", 1, func(c *cobra.Command, args []string) error {
 		if e := a.backup(args[0]); e != nil {
 			return e

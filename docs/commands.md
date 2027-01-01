@@ -160,7 +160,7 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 - `siltpm delegate TASK --lane [--files ...]` — run an agent proposal in an isolated `agent/TASK` VCS lane and merge via 3-way LCA on `approve`.
 - `siltpm snap log [--all] [--branch B] [--task T]` — list lane ancestry by default (or every immutable object with `--all`).
 - `siltpm snap branch -d|-D LANE` — delete a merged lane ref (`-D` forces unmerged delete).
-- `siltpm snap pull REMOTE [LANE] --sparse P1,P2 | --full` / `siltpm snap sparse` — Scion-style selective blob fetch & checkout.
+- `siltpm snap pull REMOTE [LANE] --sparse P1,P2 | --full` / `siltpm snap sparse` — selective blob fetch and checkout.
 - `siltpm snap remote diff REMOTE FROM TO [--prefix P]` — server-side diff on `siltpmd` without downloading blobs.
 - `siltpm snap git-status` / `siltpm snap from-git [REF] [--task T]` — inspect colocated Git alignment or import a Git commit tree (with POSIX modes).
 - `siltpm completion powershell|bash|zsh|fish` — generate shell completion scripts (does not open SQLite).
@@ -217,3 +217,49 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 | `siltpm gh pr view [NUMBER]` | Inspect pull request metadata, comments, and CI rollup |
 | `siltpm gh pr checks [NUMBER]` | Verify CI/CD checks on a PR (exits `7` if any check failed, cancelled, timed out, or requires action) |
 | `siltpm gh pr create --title T [--body B] [--base BR] [--draft] --yes` | Open a GitHub pull request |
+| `siltpm gh pr review [NUMBER] --approve\|--request-changes [--body B] --yes` | Submit a PR review |
+| `siltpm gh pr merge [NUMBER] --squash\|--merge\|--rebase [--delete-branch] --yes` | Merge a PR |
+| `siltpm gh pr checkout NUMBER` / `pr diff [NUMBER]` | Check out a PR locally or view its unified diff |
+| `siltpm gh issue close\|reopen\|edit NUMBER [flags] --yes` | Close, reopen, or edit a GitHub issue |
+| `siltpm gh run watch [ID]` / `run log-failed [ID]` / `run rerun ID --yes` | Watch runs, inspect failing step logs, or rerun workflows |
+| `siltpm gh workflow run WORKFLOW [--ref BR] [--field k=v] --yes` | Trigger a `workflow_dispatch` run |
+| `siltpm gh gist list\|view\|create [--public] --yes` | Manage GitHub gists |
+| `siltpm gh repo view\|create\|fork [--public] --yes` | Inspect, create, or fork repositories |
+| `siltpm gh codespace list` | List Codespaces |
+| `siltpm gh secret\|variable list\|set NAME --value-env E\|delete NAME --yes` | Manage Actions secrets and variables (values read from env) |
+| `siltpm webhook ingest EVENT FILE` / `webhook listen --addr A --secret-env E` | Process HMAC-SHA256 verified GitHub webhooks (`issues`, `pull_request`, `workflow_run`) |
+
+## Advanced snapshot storage & workspace tools
+
+| Command | Description |
+| --- | --- |
+| `siltpm snap pack [--verify]` | Pack loose blobs into a delta-compressed `.slpk` packfile with SHA-256 index (read transparently) |
+| `siltpm snap worktree add PATH [BRANCH]` / `list` / `remove PATH --yes` | Run multiple working checkouts sharing one `.siltpm/vcs` store |
+| `siltpm snap rebase-i BASE --plan "pick\|reword\|squash\|drop ID ..."` | Scriptable rebase planner for humans and agents |
+| `siltpm snap reflog [--limit 30]` | Inspect `HEAD@{n}` operation history |
+| `siltpm snap renames [FROM] [TO] [--min-similarity 50]` | Detect exact and fuzzy file renames |
+| `siltpm snap blame-follow FILE [REF]` | Line attribution across renames and merge parents |
+| `siltpm snap sign [REF] [--ssh --key PATH]` / `verify [REF]` | Detached GPG or SSH snapshot signing and verification |
+| `siltpm snap clean [--yes]` / `mv SRC DST` / `rm PATH --yes` | Workspace cleanup and file helpers |
+| `siltpm snap format-patch FROM..TO --out-dir DIR` / `am PATCH...` | Export and apply numbered patch series |
+| `siltpm snap submodule status` / `update --yes` | Inspect or update pinned submodules |
+| `siltpm snap lfs track PATTERN` / `list` / `status` | Track large binary assets by SHA-256 pointer |
+| `siltpm snap git-export [REF]` | Materialize a native Git commit object from a snapshot without editing the working tree |
+| `siltpm snap fsmonitor enable\|disable\|status` | Directory-mtime cache for large workspaces |
+
+## Sprints, fields, docs, automation & web dashboard
+
+| Command | Description |
+| --- | --- |
+| `siltpm sprint create\|list\|start\|close\|burndown [NAME]` | Persistent sprints with dates, goals, burndown, and rolling velocity |
+| `siltpm field add NAME --type text\|number\|enum [--options ...]` / `list` / `set TASK F V` | Custom typed fields on tasks |
+| `siltpm workflow set STATUS...` / `show` / `move TASK STATUS` | Custom workflow status names mapped onto task lifecycle |
+| `siltpm automation add NAME --on EVENT --do ACTION [--target TASK]` / `list` / `test EVENT` | Event-driven automation rules (`ci.failed`, `pr.merged`, `task.done`, `task.blocked`) |
+| `siltpm notify send MSG [--webhook-env ENV]` / `list` | Local notification log and optional Slack/Discord/JSON webhook delivery |
+| `siltpm sla set TASK --hours N` / `check` | SLA targets and overdue breach checks |
+| `siltpm attach add TASK FILE` / `list TASK` / `get TASK ID --out F` | SHA-256 deduplicated task attachments |
+| `siltpm doc create SLUG [--title T] [--body B \| --file F] [--task T1]` / `list` / `show` / `search Q` | Markdown docs and specs linked to tasks |
+| `siltpm view save NAME [filters]` / `list` / `run NAME` | Saved reusable task filters |
+| `siltpm billing rate PERSON RATE` / `export [--format json\|csv] [--out F]` | Hourly billing rates and CSV/JSON export |
+| `siltpm level [--capacity 40] [--apply]` | Balance overloaded assignees across active projects |
+| `siltpm serve [--addr 127.0.0.1:8787] [--token-env ENV] [--role owner\|editor\|viewer]` | Embedded local web dashboard with optional Bearer token and role gating |

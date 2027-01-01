@@ -49,7 +49,7 @@ func vcsComputeCommitHash(s vcsSnapshot) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// shortSnapID formats a snapshot ID for concise human display (like git --oneline)
+// shortSnapID formats a snapshot ID as a 12-character prefix for compact display
 // while keeping full 64-hex SHA-256 digests in JSON, refs, and storage.
 func shortSnapID(id string) string {
 	if len(id) == 64 {

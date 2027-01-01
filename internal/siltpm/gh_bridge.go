@@ -312,4 +312,6 @@ func (a *App) ghBridgeCommands(root *cobra.Command) {
 	createIssue.Flags().String("body", "", "Issue description")
 	createIssue.Flags().String("label", "", "Issue label")
 	createIssue.Flags().Bool("yes", false, "Confirm creating the issue on GitHub")
+
+	a.githubOpsCommands(root, gh, prGrp, issueGrp)
 }

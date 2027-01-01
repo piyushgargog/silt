@@ -745,7 +745,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 	})
 	pullCmd.Flags().Bool("force", false, "Allow non-fast-forward pull")
 	pullCmd.Flags().Bool("no-apply", false, "Fetch objects without changing the active lane tip or working files")
-	pullCmd.Flags().StringSlice("sparse", nil, "Scion-style sparse pull: fetch/materialize only matching path prefixes")
+	pullCmd.Flags().StringSlice("sparse", nil, "Fetch and materialize only matching path prefixes")
 	pullCmd.Flags().Bool("full", false, "Clear any saved sparse filter and pull the full tree")
 	pullCmd.MarkFlagsMutuallyExclusive("full", "sparse")
 	pullCmd.Flags().Bool("tags", false, "Fetch tags and history without changing checkout or lanes")
@@ -753,7 +753,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		pullCmd.MarkFlagsMutuallyExclusive("tags", flag)
 	}
 
-	sparseCmd := a.projectCommand(grp, "sparse [PREFIX...]", "Inspect or update Scion-style sparse checkout prefixes", cobra.ArbitraryArgs, func(p *Project, c *cobra.Command, args []string) error {
+	sparseCmd := a.projectCommand(grp, "sparse [PREFIX...]", "Inspect or update sparse checkout path prefixes", cobra.ArbitraryArgs, func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
@@ -819,6 +819,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 	remDiffCmd.Flags().String("prefix", "", "Limit server-side diff to a path prefix")
 
 	a.vcsGitBackendCommands(grp)
+	a.vcsAdvancedCommands(grp)
 
 	_ = bytes.Equal
 	_ = fs.ModePerm

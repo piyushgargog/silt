@@ -20,6 +20,14 @@ type Project struct {
 	Sessions                                    []Session           `json:",omitempty"`
 	Routines                                    []*Routine          `json:",omitempty"`
 	Entries                                     []Entry             `json:",omitempty"`
+	Sprints                                     []Sprint            `json:",omitempty"`
+	FieldDefs                                   []FieldDef          `json:",omitempty"`
+	Workflow                                    []string            `json:",omitempty"`
+	Automations                                 []Automation        `json:",omitempty"`
+	Notifications                               []Notification      `json:",omitempty"`
+	Docs                                        []DocPage           `json:",omitempty"`
+	SavedViews                                  []SavedView         `json:",omitempty"`
+	Rates                                       map[string]float64  `json:",omitempty"`
 	ID, Name, Root, State, Priority, Mode, Unit string
 	Current, Target, Manual                     float64
 	Override                                    *float64
@@ -30,11 +38,15 @@ type Project struct {
 	byParent                                    map[string][]*Task
 }
 type Task struct {
-	Sprint                                                           string       `json:",omitempty"`
-	Hours                                                            float64      `json:",omitempty"`
-	Links                                                            []Dependency `json:",omitempty"`
-	Assignee                                                         string       `json:",omitempty"`
-	Lease                                                            *Claim       `json:",omitempty"`
+	Sprint                                                           string            `json:",omitempty"`
+	Status                                                           string            `json:",omitempty"`
+	Hours                                                            float64           `json:",omitempty"`
+	SLAHours                                                         float64           `json:",omitempty"`
+	Fields                                                           map[string]string `json:",omitempty"`
+	Attachments                                                      []Attachment      `json:",omitempty"`
+	Links                                                            []Dependency      `json:",omitempty"`
+	Assignee                                                         string            `json:",omitempty"`
+	Lease                                                            *Claim            `json:",omitempty"`
 	ID, UID, Title, State, Priority, Due, Parent, Reason, Check, Run string
 	Weight                                                           float64
 	Milestone                                                        bool

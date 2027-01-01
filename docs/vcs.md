@@ -131,7 +131,7 @@ siltpm snap remote list
 siltpm snap push origin main
 siltpm snap pull origin main
 
-# Scion-style sparse pull (fetch & materialize only matching path prefixes)
+# Sparse pull (fetch and materialize only matching path prefixes)
 siltpm snap pull origin main --sparse src/auth/,docs/
 siltpm snap sparse                  # show active sparse prefixes
 siltpm snap pull origin main --full # clear sparse filter and fetch full tree

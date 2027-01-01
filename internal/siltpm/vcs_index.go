@@ -9,7 +9,7 @@ import (
 )
 
 // vcsIndexEntry caches stat metadata so unchanged files skip ReadFile + SHA-256
-// during snap status, diff, and save (racy-timestamp guarded like Git's index).
+// during snap status, diff, and save (with racy-timestamp verification).
 type vcsIndexEntry struct {
 	Size    int64
 	MtimeNS int64
