@@ -27,28 +27,35 @@ flowchart LR
 See [docs/install.md](docs/install.md) for all installers, package managers, and release status.
 
 ```powershell
-# Go (works immediately from main)
-go install github.com/piyushgargog/silt/cmd/siltpm@latest
-go install github.com/piyushgargog/silt/cmd/siltpmd@latest   # optional team sync server
+# npm / npx (LIVE)
+npm install -g siltpm
+npx siltpm --help
 
-# Windows PowerShell one-liner (after first v* release tag)
+# pip / pipx / uv (LIVE)
+pip install siltpm
+pipx install siltpm
+
+# Homebrew (macOS & Linux — LIVE)
+brew install piyushgargog/tap/siltpm
+
+# Scoop (Windows — LIVE)
+scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket
+scoop install siltpm
+
+# Winget (Windows — PR #524709 pending review)
+winget install piyushgargog.siltpm
+
+# Go (LIVE)
+go install github.com/piyushgargog/silt/cmd/siltpm@latest
+
+# Windows PowerShell one-liner (LIVE)
 irm https://raw.githubusercontent.com/piyushgargog/silt/main/install.ps1 | iex
 
-# Linux & macOS curl one-liner (after first v* release tag)
+# Linux & macOS curl one-liner (LIVE)
 curl -fsSL https://raw.githubusercontent.com/piyushgargog/silt/main/install.sh | sh
-
-# npm / npx (packaging/npm)        · pip / pipx / uv (packaging/pypi)
-npm install -g siltpm              # or: pipx install siltpm
-
-# Scoop / Homebrew (from release assets)
-scoop install https://github.com/piyushgargog/silt/releases/latest/download/siltpm.json
-brew install https://github.com/piyushgargog/silt/releases/latest/download/siltpm.rb
-
-# Docker (local build)
-docker build -t siltpm . && docker run --rm -it -v "${PWD}:/work" siltpm --help
 ```
 
-Windows GUI Setup `.exe` (Inno Setup script in `packaging/windows/siltpm.iss`) and Winget manifests (`packaging/winget/`) are also generated on every tagged release.
+Windows GUI Setup `.exe` (`siltpm-windows-amd64-setup.exe`) is attached to every [GitHub Release](https://github.com/piyushgargog/silt/releases/latest). Docker image: `docker build -t siltpm .` (published to `ghcr.io/piyushgargog/silt` on tagged releases).
 
 Or build from source:
 

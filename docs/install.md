@@ -2,7 +2,7 @@
 
 Silt ships both the CLI (`siltpm`) and optional team sync server (`siltpmd`). Every binary installer verifies downloads against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/piyushgargog/silt/releases).
 
-> **Release status note:** `go install`, building from source, and `docker build` work immediately from `main`. Prebuilt installers (`curl`, `irm`, `.exe` setup, Scoop, Homebrew, Winget) activate as soon as the first `v*` tag is pushed to GitHub Releases. `npm` and `pip` publishing activate once `NPM_TOKEN` / `PYPI_API_TOKEN` repository secrets are added (or published manually from `packaging/npm/` and `packaging/pypi/`).
+> **Release status note:** `v0.1.0` is live across **GitHub Releases** (all 6 OS/arch archives + `siltpm-windows-amd64-setup.exe`), **PyPI** (`siltpm`), **npm** (`siltpm`), **Homebrew tap** (`piyushgargog/tap`), **Scoop bucket** (`piyushgargog/scoop-bucket`), **Go**, `curl`, and PowerShell `irm`. **Winget** PR `microsoft/winget-pkgs#524709` is open with CLA signed.
 
 ---
 
@@ -63,19 +63,21 @@ Zero-dependency Python launcher that downloads, verifies SHA-256, and caches the
 ## 6. Package managers
 
 ### Scoop (Windows)
-Manifest template: `packaging/siltpm.json` (rendered with real SHA-256 on every GitHub Release):
 ```powershell
-scoop install https://github.com/piyushgargog/silt/releases/latest/download/siltpm.json
+scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket
+scoop install siltpm
 ```
 
 ### Homebrew (macOS & Linux)
-Formula template: `packaging/siltpm.rb` (rendered with real SHA-256 on every GitHub Release):
 ```sh
-brew install https://github.com/piyushgargog/silt/releases/latest/download/siltpm.rb
+brew install piyushgargog/tap/siltpm
 ```
 
 ### Winget (Windows)
-Manifests: `packaging/winget/piyushgargog.siltpm*.yaml` (rendered with real x64 + ARM64 SHA-256 digests on every release, ready to submit to `microsoft/winget-pkgs`).
+Manifests: `packaging/winget/piyushgargog.siltpm*.yaml` (PR `microsoft/winget-pkgs#524709` submitted):
+```powershell
+winget install piyushgargog.siltpm
+```
 
 ## 7. Docker
 

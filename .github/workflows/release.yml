@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   build-and-publish:
@@ -176,3 +177,25 @@ jobs:
       - name: Skip PyPI publish (no token configured)
         if: env.HAS_PYPI_TOKEN != 'true'
         run: echo "PYPI_API_TOKEN not configured; skipping PyPI publish."
+
+  publish-docker:
+    needs: build-and-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: VERSION=${{ github.ref_name }}
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.build-and-publish.outputs.version }}
+            ghcr.io/${{ github.repository }}:latest
