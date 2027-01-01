@@ -80,28 +80,7 @@ func (a *App) inspectHistory(g *cobra.Command) {
 		}
 		return a.out(rows, "%s", strings.Join(text, "\n"))
 	})
-	a.projectCommand(g, "bisect GOOD BAD", "Find the next first-parent midpoint without touching files", cobra.ExactArgs(2), func(p *Project, c *cobra.Command, args []string) error {
-		if p.Root == "" {
-			return fail(3, "link a folder first")
-		}
-		good, e := vcsLoadSnapshot(p.Root, args[0])
-		if e != nil {
-			return e
-		}
-		bad, e := vcsLoadSnapshot(p.Root, args[1])
-		if e != nil {
-			return e
-		}
-		series, e := firstParentRange(p.Root, bad.ID, good.ID)
-		if e != nil {
-			return e
-		}
-		if len(series) == 0 {
-			return fail(4, "choose different endpoints")
-		}
-		mid := series[len(series)/2]
-		return a.out(map[string]any{"snapshot": mid.ID, "remaining": len(series), "first_bad": len(series) == 1}, "%s · %d candidate(s)", mid.ID, len(series))
-	})
+	a.registerBisectCommand(g)
 	a.projectCommand(g, "stash [push|list|apply|pop|drop]", "Store changes on a local stack or restore the latest entry", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		root := p.Root
 		if root == "" {

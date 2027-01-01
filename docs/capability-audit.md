@@ -1,41 +1,33 @@
 # Silt capability audit
 
-Scope covers the local CLI, the terminal UI, the Silt snapshot store and the self-hosted sync API. This review started at snapshot `sb0c5afcd5f0` and includes the T15 and T16 changes. "Tested" means a named regression or integration test covers the stated behavior. "Partial" identifies where a supported workflow stops. "Missing" means no first-class workflow was found in this build.
+Scope covers the local CLI, the terminal UI, the Silt snapshot store, and the self-hosted sync API (`siltpmd`). Updated at milestone `T21`–`T25` (following `9ed342e` — 4/4 CI green on Windows, Linux `-race`, macOS `-race`, and PostgreSQL 17). "Tested" means a named regression or integration test covers the stated behavior. "Partial" identifies where a supported workflow stops.
 
 ## Verdict
 
-Silt can manage a local portfolio, coordinate bounded agent runs and version a working folder. The largest gaps for shared production use are release management, durable orchestration, multi-project planning and recovery across both data stores. A project showing 100% describes its tracked work only.
+Silt provides a local-first AI-native PM + snapshot VCS + release lifecycle + cross-project portfolio orchestrator with verified crash recovery, encrypted portable bundles, native tags, Git bridge compatibility, and self-hosted team sync. It is **not** a drop-in replacement for Git's `.git` object store, planet-scale monorepos (Piper/CitC/Scion), or managed cloud hosting.
 
 ## Version control
 
 | Workflow | Evidence | Boundary |
 | --- | --- | --- |
-| Snapshot, compare, restore, merge | Tested in TestAgentVCSLifecycle, TestVCSIgnoreMergeCompressionAndGC and TestCheckoutInterrupted | One working tree. Lanes share it. An interrupted Silt checkout can be rolled back, but a power loss across files and the project DB is outside this test. |
-| Branch safety | TestExistingBranchNeedsSwitch | Creating an existing lane now fails. Use `snap switch` to change checkouts. |
-| Labels and history | TestNativeTags, TestVCSHTTPSRoundTrip | Lightweight and annotated Silt tags, name resolution, local replacement and deletion, directory and HTTPS exchange. No signed tags, Git tag mirroring or remote retagging. |
-| Git bridge | TestGitExchange, TestVCSGitPatchRoundTrip, TestGitSpecialEntries | Fast-forward pulls only. Submodule pins are preserved. Populated nested checkouts remain separate. No continuous native Git object sharing. |
-| Concurrent ref updates | TestVCSServerStreamingAndDiff checks stale updates and duplicate creates | Server compares the expected tip in the write itself. Multi-host load, slow filesystems and network partitions need dedicated testing. |
-| History maintenance | TestVCSAutoRebaseOnAmendAndSquash and TestVCSGCLockedConcurrency | Automatic descendant rewriting for amend and squash. No general interactive rebase, cherry-pick, revert commit, blame or bisect commands. |
-| Release lifecycle | Partial | `release` records project memory. No semantic version bump, generated release notes, release baseline or automatic task-to-release reconciliation. |
+| Snapshot, compare, restore, merge | `TestAgentVCSLifecycle`, `TestVCSIgnoreMergeCompressionAndGC`, `TestCheckoutInterrupted`, `TestVCSStressMergeModesConflictAndStructuredPMMerge` | One working tree shared across lanes. POSIX `+x` modes preserved across `switch`, `merge`, and `restore --file`. Interrupted Silt checkouts roll back via journal (`snap recover`). |
+| Branch safety & cleanup | `TestExistingBranchNeedsSwitch`, `TestVCSBranchDeleteAndGuards` | Creating an existing lane fails. `snap branch -d` deletes merged lanes; `-D` forces unmerged deletes. |
+| Tags & history replay | `TestNativeTags`, `TestGitTagMirror`, `TestReplayStashMerge`, `TestVCSAutoRebaseOnAmendAndSquash`, `TestStatefulBisectAndRun` | Lightweight/annotated Silt tags, directory & HTTPS exchange, `stash`, `cherry-pick`, `revert`, `rebase`, 2-parent merge conflict recovery (`snap abort`), `blame`, stateless & stateful `bisect` + automated `bisect run`. No native Silt PGP/SSH tag signing (`release git-tag --sign` uses Git's key). |
+| Git interoperability | `TestGitExchange`, `TestVCSGitPatchRoundTrip`, `TestGitSpecialEntries`, `TestVCSGitStatusAndFromGit` | `git clone/fetch/pull/push/sync` (fast-forward only), `snap from-git`, `snap to-git`, `snap publish`, symlinks (`120000`), submodule pins (`160000`). Separate `.siltpm/vcs/` and `.git/` stores. |
+| Sparse sync & server diff | `TestVCSSparsePullAndTamperRejection`, `TestVCSServerStreamingAndDiff` | Scion-style `--sparse` / `--full` pull, streaming SHA-256 verification on upload & download, server-side `GET .../diff` and `.../tree?prefix=`. No server-side merge/blame or virtualized FUSE filesystem. |
+| Integrity & concurrency | `TestVCSStressTamperCorruptAndGC`, `TestVCSGCLockedConcurrency`, `TestMultiWriterAndLeaseContention` | Exclusive lock on mutating ops and `snap gc`; `fsck` exits `7` on bit-rot/missing parents. |
 
-## Project management and agents
+## Project management, releases & agents
 
 | Workflow | Evidence | Boundary |
 | --- | --- | --- |
-| Task graph, weighted progress, overrides | TestWeighted, TestGraphs, TestPMStressHierarchyCyclesAndValidation | Same-project prerequisites. No cross-project dependency graph, critical path or resource leveling. |
-| Completion, blocked tasks and claims | TestProjectStateGuards, TestTUIModelNavigationAndMutations, TestClaimRace | Inactive projects suppress next and ready. CLI and TUI share task actions. Closing with unfinished work requires `complete --allow-open`. Project completion is a decision, separate from the displayed percent. |
-| Daily planning | TestRoutinesAndTimers, TestUrgencyReadyBoardGraphChart | Due dates, board, reminders in the dashboard, time tracking and reports. No sprint planning, capacity forecast or scheduled notification service. |
-| Collaboration | TestTeamSync, TestOutboxQueueAndReplay, TestTaskTombstoneAndDeleteVsEditConflict | Self-hosted sync with claims, conflicts and offline operations. Conflict choice applies to the resolution operation. Managed cloud provisioning and field-by-field conflict picking are missing. |
-| Agent execution | TestParallel, TestMCPHandoff, TestMultiFileLaneDelegateApprove | Explicit task batches of up to 32 tasks with 1–8 workers. No durable dependency-driven dispatch across restarts, per-project autonomy policy or automatic budgeted retries. |
-| Backup and recovery | TestOfflineAndRestore, TestPMStressPrivacyBackupAndCorruption | The SQLite backup and the per-folder snapshot store are separate. Backing up only the database cannot reconstruct a checkout. |
-
-## Next acceptance tests, in priority order
-
-1. Restore a project on a blank machine from one portable backup. Verify tasks, private records, attachments where supported, linked snapshots, tags and object integrity. Simulate interruption during import.
-2. Resolve a merge with conflicts and prove that both parents remain reachable. Add a history-preserving revert, then exercise stale approvals and simultaneous writers across machines.
-3. Generate a release preview from two tags. Link tasks, agents and changes, include unresolved work and avoid counting a task twice. Keep publishing explicit.
-4. Schedule a cross-project dependency chain under a worker budget. Restart halfway through, reject expired leases, enforce the project's autonomy policy and prove completed work is never dispatched twice.
+| Task graph, progress, privacy | `TestPMStressHierarchyCyclesAndValidation`, `TestPMStressPrivacyBackupAndCorruption`, `TestPMStressJSONEnvelopeAndDailyTracking` | 6-level nesting, weighted rollup, cycle rejection, private journals excluded from shared exports/recall, schema-1 JSON envelope contract. |
+| Releases & checksums | `TestReleaseCycle`, `TestGitTagMirror`, `TestReleaseManifestAndGitHubGuard` | Semver `version bump`, `changelog`, draft/approve/publish/withdraw/rollback, `release manifest` (SHA-256), opt-in `release github --yes` (`gh` CLI), `release git-tag --sign`. First publish requires `/.siltpm/` already in `.gitignore` and snapshotted before approval. |
+| Portfolio & cross-project deps | `TestPortfolioCycleCapacity`, `TestPortfolioOrchestrationSharedBudget` | Stable-UID `depends-on` across projects (DB-wide cycle check), `portfolio` critical path & capacity overages, `inbox`. No persistent sprint burndown charts or automated resource-leveling reassignments. |
+| Multi-agent orchestration | `TestOrchestrationResume`, `TestMultiFileLaneDelegateApprove`, `TestPortfolioOrchestrationSharedBudget` | Per-project `policy` (`paused`/`review`/`checked`, jobs, attempts, timeout, `--route`), restart-safe `orchestrate --apply --budget`, cross-project `orchestrate --portfolio` under one shared run budget. |
+| Collaboration & contention | `TestTeamSync`, `TestMixedConflictChoices`, `TestMultiWriterAndLeaseContention` | Self-hosted `siltpmd` (OIDC/RBAC, SSE `watch`, shared leases, idempotent `/operations`, field-by-field conflict picking). Verified on SQLite and PostgreSQL 17. No managed cloud hosting. |
+| Encrypted unified backup | `TestBundleFreshMachine`, `TestEncryptedBundleAndCorruptRollback` | `bundle create/restore` packs PM DB, private memory, working files, snapshots, and tags; optional AES-256-GCM encryption (`--passphrase-env` / `--passphrase-file`, PBKDF2-SHA256). Failed decrypt/tamper leaves zero partial directory or DB row. |
 
 ## Validation limits
 
-Use a fresh temporary `SILTPM_HOME` for tests. Windows race tests and Linux WSL tests exercise local processes. HTTPS tests use an in-process TLS server and SQLite. A macOS cross-build only checks compilation. This review does not certify managed hosting, native macOS runtime behavior, production PostgreSQL contention or all external agent providers.
+Tests run with isolated temporary `SILTPM_HOME` directories. Cross-platform CI validates Windows, Ubuntu (`-race`), macOS (`-race`), and PostgreSQL 17 (`postgres-sync`). Native Windows symlink creation requires OS privilege; symlink tests run on Linux. `release github` creation is tested in guard/`--dry-run` mode only so CI never creates real GitHub releases.

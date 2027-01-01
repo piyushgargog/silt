@@ -350,4 +350,5 @@ func (a *App) releaseCommands(root, group *cobra.Command) {
 			cmd.Flags().Bool("sign", false, "Sign using the configured Git signing key")
 		}
 	}
+	a.registerReleaseBridgeCommands(group)
 }
