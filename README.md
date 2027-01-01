@@ -1,241 +1,155 @@
 # Silt
 
+**Local-first terminal project manager with a built-in, agent-native snapshot VCS.**
+
 *Sessions end. Context stays.*
 
-**Silt** is a local-first terminal project manager built in Go with a built-in, agent-native snapshot VCS (`siltpm snap`), structured project memory, urgency-ranked task views, parallel AI agent delegation, an MCP stdio bridge, and an optional self-hosted HTTPS sync server (`siltpmd`).
+[![Release](https://img.shields.io/github/v/release/piyushgargog/silt?label=release)](https://github.com/piyushgargog/silt/releases/latest)
+[![CI](https://github.com/piyushgargog/silt/actions/workflows/ci.yml/badge.svg)](https://github.com/piyushgargog/silt/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/siltpm?label=pypi)](https://pypi.org/project/siltpm/)
+[![npm](https://img.shields.io/npm/v/siltpm?label=npm)](https://www.npmjs.com/package/siltpm)
+[![Go](https://img.shields.io/github/go-mod/go-version/piyushgargog/silt)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-- **Project name:** Silt
-- **CLI binary:** `siltpm` (server: `siltpmd`) — named to avoid colliding with the unrelated `Urcra/silt` CLI.
-- **Storage:** Offline-first SQLite (`%LOCALAPPDATA%\Silt\siltpm.db` on Windows; user config dir elsewhere; override with `SILTPM_HOME`).
-- **Privacy:** Ordinary commands work completely offline. Private notes, journals, local paths, Git links, shortcuts, timers, and habits never leave your machine.
-- **For AI agents:** Read [AGENTS.md](AGENTS.md) (contract, `--json` schema, exit codes, command map), [llms.txt](llms.txt) (index), or attach [skills/siltpm/SKILL.md](skills/siltpm/SKILL.md).
+Silt gives humans and AI coding agents one durable source of truth for tasks, dependencies, memory, snapshots, releases, and Git publishing. It runs completely offline on SQLite (`siltpm.db`) and stores content-addressed snapshots inside `.siltpm/vcs/`.
+
+> **Naming:** The project is **Silt**. The CLI binary is **`siltpm`** (sync server: **`siltpmd`**) to avoid colliding with the unrelated `Urcra/silt` CLI.
+
+---
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    CLI["siltpm CLI"] --> Core["Project Core\n(Tasks · Graph · Urgency · Memory)"]
-    MCP["MCP stdio bridge"] --> Core
-    Core --> DB[("SQLite\nsiltpm.db + Op-Log")]
-    Core --> VCS[("Snapshot VCS\n.siltpm/vcs/")]
-    Core --> Agents["Adapters\nclaude · codex · agy · opencode · custom"]
-    Core -. "optional HTTPS sync" .-> Server["siltpmd\nPostgreSQL + OIDC + SSE"]
+    Human["Human / TUI"] --> CLI["siltpm CLI"]
+    Agent["AI Agent / MCP"] --> CLI
+    CLI --> DB[("SQLite\nTasks · Op-Log · Memory")]
+    CLI --> VCS[("Snapshot VCS\n.siltpm/vcs/")]
+    CLI --> Adapters["claude · codex · agy\nopencode · custom"]
+    CLI -- "snap publish / git sync" --> Git["Git / GitHub"]
+    CLI -. "optional HTTPS" .-> Server["siltpmd\nPostgreSQL · OIDC · SSE"]
 ```
 
-## Quick start
+---
 
-### Install
+## Installation
 
-See [docs/install.md](docs/install.md) for all installers, package managers, and release status.
+Choose any package manager or installer. Prebuilt downloads are SHA-256 verified against `SHA256SUMS.txt`.
 
-```powershell
-# npm / npx (LIVE)
-npm install -g siltpm
-npx siltpm --help
+| Platform | Command |
+| --- | --- |
+| **npm / npx** | `npm install -g siltpm` |
+| **pip / pipx / uv** | `pipx install siltpm` *(or `pip install siltpm`)* |
+| **Homebrew (macOS / Linux)** | `brew install piyushgargog/tap/siltpm` |
+| **Scoop (Windows)** | `scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket && scoop install siltpm` |
+| **Winget (Windows)** | `winget install piyushgargog.siltpm` *(PR [`#524709`](https://github.com/microsoft/winget-pkgs/pull/524709) pending merge)* |
+| **Go** | `go install github.com/piyushgargog/silt/cmd/siltpm@latest` |
+| **PowerShell (Windows)** | `irm https://raw.githubusercontent.com/piyushgargog/silt/main/install.ps1 \| iex` |
+| **curl (Linux / macOS)** | `curl -fsSL https://raw.githubusercontent.com/piyushgargog/silt/main/install.sh \| sh` |
 
-# pip / pipx / uv (LIVE)
-pip install siltpm
-pipx install siltpm
+Windows GUI setup (`siltpm-windows-amd64-setup.exe`), portable archives for 6 OS/arch targets, and Docker instructions are in [docs/install.md](docs/install.md).
 
-# Homebrew (macOS & Linux — LIVE)
-brew install piyushgargog/tap/siltpm
+---
 
-# Scoop (Windows — LIVE)
-scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket
-scoop install siltpm
+## Quick Start
 
-# Winget (Windows — PR #524709 pending review)
-winget install piyushgargog.siltpm
+```sh
+# 1. Initialize and plan work
+siltpm init my-app
+siltpm add "Implement auth middleware" --priority high --tag auth
+siltpm add "Write integration tests" --after T1 --milestone
 
-# Go (LIVE)
-go install github.com/piyushgargog/silt/cmd/siltpm@latest
+# 2. Inspect work and run in terminal UI
+siltpm ready          # urgency-ranked unblocked leaves
+siltpm board          # Kanban columns
+siltpm graph          # dependency and hierarchy tree
+siltpm tui            # full-screen interactive UI
 
-# Windows PowerShell one-liner (LIVE)
-irm https://raw.githubusercontent.com/piyushgargog/silt/main/install.ps1 | iex
-
-# Linux & macOS curl one-liner (LIVE)
-curl -fsSL https://raw.githubusercontent.com/piyushgargog/silt/main/install.sh | sh
-```
-
-Windows GUI Setup `.exe` (`siltpm-windows-amd64-setup.exe`) is attached to every [GitHub Release](https://github.com/piyushgargog/silt/releases/latest). Docker image: `docker build -t siltpm .` (published to `ghcr.io/piyushgargog/silt` on tagged releases).
-
-Or build from source:
-
-```powershell
-git clone https://github.com/piyushgargog/silt.git
-cd silt
-go install ./cmd/siltpm
-go build -o siltpmd.exe ./cmd/siltpmd
-```
-
-Shell completion is built in for PowerShell, Bash, Zsh, and Fish:
-
-```powershell
-siltpm completion powershell | Out-String | Invoke-Expression
-```
-
-### Manage a project in 60 seconds
-
-```powershell
-siltpm init Portfolio
-siltpm add "Fix mobile navigation" --priority high --tag web
-siltpm add "Publish site" --after T1 --milestone
-siltpm ready                  # urgency-ranked actionable tasks
-siltpm board                  # terminal Kanban columns
-siltpm graph                  # dependency tree
-siltpm tui                    # interactive Bubbletea terminal UI
+# 3. Checkpoint, edit, and publish one clean milestone commit
 siltpm start T1
-siltpm snap save "before nav fix" --task T1
+siltpm snap save "before auth middleware" --task T1
 siltpm done T1
-siltpm resume                 # pick up where you left off
-siltpm snap publish "msg"     # snapshot + commit + push to GitHub in one command
-siltpm                        # cross-project dashboard
+siltpm snap publish "Implement auth middleware"
 ```
 
-For a course or goal without a directory:
+Folderless projects (courses, goals, personal tracking):
 
-```powershell
+```sh
 siltpm project create "Learn Go"
 siltpm -p "Learn Go" progress --mode numeric --current 4 --target 12 --unit chapters
-siltpm -p "Learn Go" add "Read about interfaces" --tag reading
-siltpm -p "Learn Go" status --json
+siltpm -p "Learn Go" add "Read interfaces chapter" --tag reading
 ```
 
-### Everyday snapshots and recovery
+---
 
-See the [capability audit](docs/capability-audit.md) for tested workflows
-and known limits. Use [snapshot tags](docs/vcs.md#snapshot-tags) to name
-saved versions and exchange them with a Silt remote.
+## Capabilities
 
-Use `siltpm snap status` and `siltpm snap diff` to review work. Save a
-checkpoint with `siltpm snap save "message" --task T1`. Inspect its history
-with `siltpm snap log --task T1` and verify local objects with `siltpm snap fsck`.
+| Area | What Silt Provides |
+| --- | --- |
+| **Project Management** | Nested weighted tasks, DAG cycle checks, `ready` urgency scoring, `board`, `graph`, `chart`, `tui`, habits, recurring tasks, timers, focus sessions, templates, deterministic JSONL export. |
+| **Time Travel & Recovery** | Project op-log (`ops`, `diff`, `rollback`), checkout recovery journal (`snap recover`), encrypted portable project bundles (`bundle create/restore` with AES-256-GCM). |
+| **Snapshot VCS (`siltpm snap`)** | Zero staging area, gzip SHA-256 blobs, nested `.gitignore`/`.siltpmignore`, POSIX `+x` modes, lanes (`branch [-d\|-D]`), 3-way LCA merge with conflict markers & `abort`, `amend`/`squash` with auto-rebase, `stash`, `cherry-pick`, `revert`, `rebase`, `blame`, `bisect run`, tags, `fsck`, locked `gc`, Scion-style `--sparse` pull, server-side `remote diff`. |
+| **Git & GitHub Bridge** | `git clone/fetch/pull/push/sync` (fast-forward safe), `snap from-git`, `snap to-git`, `snap publish` (auto-ignores `/.siltpm/`, appends `Silt-Snapshot:` trailer), symlinks (`120000`), submodule pins (`160000`), reversible `git apply` patches, `git tag-push`/`tag-import`. |
+| **AI Agents & Orchestration** | 5 adapters (`claude` default with OAuth-safe `--restricted`, `codex`, `agy`/`gemini`, `opencode`, `custom`), `plan-ai`, `delegate --lane`, parallel `run`, MCP stdio bridge (`mcp serve`), per-project autonomy `policy`, restart-safe `orchestrate --portfolio --budget N`, fail-closed Docker sandbox. |
+| **Releases & Portfolio** | `version [bump]`, `changelog`, `release create/preview/approve/publish/rollback/withdraw/manifest/github/git-tag`, cross-project `depends-on` (stable UIDs), `portfolio` critical path & capacity overages, `inbox`. |
+| **Team Sync (`siltpmd`)** | Optional self-hosted HTTPS server (PostgreSQL 17 / SQLite, OIDC, RBAC, optimistic `If-Match` `PUT`, SSE `watch`, shared task leases, idempotent `/operations` + offline outbox, field-by-field conflict resolution, streaming VCS object sync). |
 
-For a configured Silt remote, `siltpm snap pull origin main --no-apply`
-downloads objects without advancing the active lane or replacing files.
-Run the same command without `--no-apply` to update the checkout. An inactive
-lane can advance without touching the current checkout. Pull checks local
-changes before and after transfer, even with `--force`. Save edits on a
-separate lane before retrying. The checkout validates target paths and
-changed objects before removing files.
+---
 
-Silt records a local recovery journal before applying a snapshot during
-`snap switch`, `snap pull`, `snap merge` or `snap restore`. A failed write
-triggers rollback. If the process stops midway, inspect the pending changes
-with `siltpm snap recover --json` and run `siltpm snap recover --yes` to
-roll back. Recovery checks each affected path first. If another edit is
-detected, preserve it separately and resolve that path before retrying.
-Keep the local `.siltpm` directory intact until recovery finishes.
-Git operations use Git's checkout machinery and separate safety snapshots.
+## For AI Agents
 
-Use `--sparse docs/` to fetch one subtree or `--full` to expand it again.
-Snapshots inherit excluded paths from the current tip. Missing blobs still
-need to be fetched before a full offline restore.
+Silt enforces a strict machine contract so agents never need to parse prose:
 
-### Work with Git
+- **Single JSON envelope:** Every command supports `--json`, emitting exactly one object (`{"schema":1,"ok":true,"data":...}` or `{"schema":1,"ok":false,"error":{"code":N,"message":"..."}}`).
+- **Deterministic exit codes:** `0` ok · `2` invalid input · `3` not found · `4` conflict / dirty / claim / merge · `5` permission / missing `--yes` · `6` external dependency offline · `7` check / integrity / decrypt failure.
+- **Agent contract & skill:**
+  - [AGENTS.md](AGENTS.md) — terse operating rules, safety invariants, and intent-to-command table.
+  - [llms.txt](llms.txt) — structured documentation and source index.
+  - [skills/siltpm/SKILL.md](skills/siltpm/SKILL.md) — attachable Agent Skill with copy-paste workflows.
+- **MCP server:** `siltpm -p <project> mcp serve` (read-only by default; add `--allow-write` for claims, checkpoints, handoffs, and review-gated submissions).
 
-Use an existing Git installation and configured credentials. Clone into a new
-directory to create a linked Silt project and its first local snapshot.
-For an existing checkout, run `siltpm init` once at the repository root.
-
-```powershell
-siltpm git clone https://github.com/OWNER/REPO.git work --branch main
-cd work
-siltpm git fetch               # refresh remote refs, leave files alone
-siltpm git pull                # fast-forward the current Git branch
-siltpm git push                # send existing commits on this branch
-siltpm git sync --json         # pull if behind, push if ahead
-```
-
-These commands use the same branch name on `origin`. Select another configured
-remote with `--remote NAME`. Push a new branch once before using sync.
-Push and sync never stage or commit edits. Use `siltpm snap publish "message"`
-to create and publish a milestone. For Silt snapshot remotes use `snap push`
-and `snap pull`.
-
-Before changing files, pull and sync check for local changes and save a
-recovery snapshot. A successful fast-forward saves the updated checkout too.
-With `--json`, the IDs are in `data.safety_snapshot` and `data.snapshot`.
-If local edits block an update or histories diverge, the command exits with
-code 4. Commit or stash edits, or reconcile diverged history in Git, then retry.
-
-Use `siltpm snap git-status --json` to compare the last Git snapshot trailer
-with the active Silt tip. Check `git_dirty` separately for uncommitted work.
-`siltpm snap publish "message" --branch release/test` publishes the current
-Git HEAD to the named remote branch. Silt rejects detached HEAD and tracked
-`.siltpm` metadata. Import a commit with `siltpm snap from-git HEAD`.
-Imports and patches preserve Git symlinks (120000) and submodule commit
-pins (160000). Silt records the link text without copying the target.
-Checkout requires OS symlink support and rejects absolute targets, paths
-outside the project and links directly into reserved metadata.
-
-An uninitialized submodule is represented by an empty directory and its
-pin. Silt neither downloads submodules nor updates a populated submodule
-to another commit. Reconcile that checkout separately before switching
-pins. Save changes inside the nested repository independently.
-
-Export a patch with `siltpm snap patch FROM TO --out change.patch`. Text
-patches preserve line endings and empty files. Binary patches include both
-directions and use Git's default SHA-1 object format. Silt stores blobs
-with SHA-256.
-
-### Removing tasks
-
-Use `complete` after finishing active work. To close a project with open
-tasks, resolve any claims or runs first and use `complete --allow-open`.
-Inactive projects stay out of `next` and `ready`. Run `reopen` to resume work.
-
-`siltpm remove T2 --yes` keeps a historical record for sync and project
-memory. Removed tasks stay out of reports, templates and agent status counts.
-Remove live dependents or clear their prerequisites first. Removing the
-last child reopens a parent whose completion was derived from its children.
-
-### Delegate work to an AI agent (default: Claude Code OAuth)
-
-```powershell
-siltpm add "Uppercase greeting.txt" --check "HELLO SILT"
-siltpm delegate T1 --file greeting.txt --with-context
-siltpm review T1              # inspect full proposed output
-siltpm verify T1              # runs required check
-siltpm approve T1             # atomically applies file + records VCS snapshots
-```
-
-Supported direct adapters: `claude` (default, OAuth-compatible `--restricted` mode), `codex`, `agy` (Antigravity CLI; `gemini` aliases `agy`), `opencode`, and `custom`. Original files are never modified until `siltpm approve` passes verification.
-
-### Check environment health
-
-```powershell
-siltpm doctor
-```
-
-Verifies SQLite integrity, pending sync outbox items, installed adapters (`claude`, `codex`, `agy`, `opencode`, `custom`), `git`, and Docker sandbox readiness.
+---
 
 ## Documentation
 
-| Guide | What it covers |
-| --- | --- |
-| [Commands Reference](docs/commands.md) | Every CLI command, flag, progress mode, JSON envelope, and exit code |
-| [Agent-Native Snapshot VCS](docs/vcs.md) | `siltpm snap` architecture, lanes, 3-way merge, `amend`/`squash`, remotes, `to-git`, `fsck`, `gc`, and co-located Git workflow |
-| [Agents, MCP & Sandbox](docs/agents-and-mcp.md) | Adapter isolation, claims/leases, parallel `siltpm run`, MCP stdio tools, and fail-closed Docker sandbox |
-| [Team Sync (`siltpmd`)](docs/team-sync.md) | Self-hosted PostgreSQL + OIDC HTTPS server, RBAC, REST + SSE API, idempotent outbox, conflicts, and shared leases |
+| Document | Audience | Contents |
+| --- | --- | --- |
+| [docs/install.md](docs/install.md) | Humans | All installers, package managers, Docker, shell completions |
+| [docs/commands.md](docs/commands.md) | Humans & Agents | Complete CLI reference, flags, exit codes, bundles, releases, orchestration |
+| [docs/vcs.md](docs/vcs.md) | Humans & Agents | Snapshot VCS layout, ignore rules, DAG ancestry, merge, sparse sync, Git workflow |
+| [docs/agents-and-mcp.md](docs/agents-and-mcp.md) | Humans & Agents | Adapters, isolation, `delegate --lane`, MCP bridge, autonomy policy, Docker sandbox |
+| [docs/team-sync.md](docs/team-sync.md) | Operators & Agents | `siltpmd` setup, OIDC/RBAC, privacy boundary, REST + SSE + VCS API |
+| [docs/capability-audit.md](docs/capability-audit.md) | Auditors & Engineers | Verified capabilities mapped to test names and honest boundaries |
+| [AGENTS.md](AGENTS.md) | AI Agents | Authoritative operating contract |
+| [skills/siltpm/SKILL.md](skills/siltpm/SKILL.md) | AI Agents | Attachable skill manifest |
 
-## Verification & tests
+---
 
-```powershell
+## Security & Privacy
+
+- **Offline by default:** Core PM and VCS commands require no network connection or account.
+- **Strict privacy boundary:** Private notes, `journal` entries, local filesystem paths, linked Git paths, local `command` shortcuts, timers, focus sessions, and habits never leave the machine.
+- **Encrypted backups:** `siltpm bundle create FILE --passphrase-env ENV` protects private records, working files, snapshots, and tags with AES-256-GCM (PBKDF2-SHA256, 210,000 iterations).
+- **Fail-closed sandbox:** `siltpm sandbox run` enforces `--network=none`, `--read-only`, `--cap-drop=ALL`, `--no-new-privileges`, `--tmpfs noexec`, and refuses dirty working trees.
+
+---
+
+## Development & Verification
+
+```sh
+gofmt -w .
 go vet ./...
-go test -count=1 ./...
-go test -race ./...                                     # requires 64-bit C compiler (CC)
+go test -count=1 -race ./...
 SILTPM_BENCH_TEST=1 go test -run TestDashboardWarmP95 -v ./internal/siltpm
-go test -run=^$ -fuzz='^Fuzz(DecodeSnapshot|ProjectValidate|Merge)$' -fuzztime=3s ./internal/siltpm
+go test -run=^$ -fuzz='^Fuzz(DecodeSnapshot|ProjectValidate|Merge)$' -fuzztime=10s ./internal/siltpm
 ```
 
-Measured dashboard performance (Windows, 100 projects / 10,000 tasks over 100 runs): cold `21.7 ms`, warm p50 `20.4 ms`, warm p95 `27.2 ms`.
+Verified on Windows, Ubuntu (`-race`), macOS (`-race`), and PostgreSQL 17 via [GitHub Actions CI](https://github.com/piyushgargog/silt/actions/workflows/ci.yml). Dashboard benchmark (100 projects / 10,000 tasks): cold `23.45 ms`, warm p50 `22.18 ms`, warm p95 `34.50 ms` (target `< 300 ms`).
 
 Optional integration tests:
-
+- `SILTPM_TEST_POSTGRES="postgres://..." go test -count=1 -race -v ./internal/team`
 - `SILTPM_LIVE_TEST=1 go test -count=1 -run TestLiveCodex -v ./internal/siltpm`
-- `SILTPM_TEST_POSTGRES="postgres://..." go test -count=1 -v ./internal/team`
 
-## Notes & boundaries
+## License
 
-- **Docker sandbox:** `siltpm sandbox run` fails closed (exit `6`) whenever the Docker daemon is unreachable; unit tests cover hardened flags and fail-closed behavior.
-- **Data backups:** Local databases and backups contain plaintext project content including agent output. Protect them accordingly.
-- **Environment variables:** All Silt variables use the `SILTPM_` prefix (`SILTPM_HOME`, `SILTPM_SERVER`, `SILTPM_TOKEN`, `SILTPM_CUSTOM_AGENT`, etc.).
+[MIT](LICENSE) © 2027 piyushgargog

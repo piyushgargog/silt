@@ -86,8 +86,10 @@ All endpoints require `Authorization: Bearer <token>` and return `Cache-Control:
 | `POST /v1/projects/{id}/operations` | Idempotent operation submit (`op_id`, `base_rev`, `snapshot`); creates persisted conflict on stale base (`409`) |
 | `GET /v1/projects/{id}/conflicts[?status=open\|resolved]` | List persisted conflicts for the project |
 | `POST /v1/projects/{id}/conflicts/{cid}/resolve` | Resolve an open conflict (`resolution: local\|remote`, `expected_rev`) — owner/maintainer only |
-| `GET/PUT /v1/projects/{id}/vcs/blobs/{sha256}` | Fetch or upload verified SHA-256 VCS blobs (gzip or raw; member read, contributor+ write) |
+| `GET/PUT /v1/projects/{id}/vcs/blobs/{sha256}` | Fetch or upload verified SHA-256 VCS blobs (streaming digest check; gzip or raw; member read, contributor+ write) |
 | `GET/PUT /v1/projects/{id}/vcs/snapshots/{snapID}` | Fetch or upload immutable VCS snapshot JSON objects |
+| `GET /v1/projects/{id}/vcs/snapshots/{snapID}/tree[?prefix=P]` | List snapshot tree entries (optionally filtered by path prefix for sparse sync) |
+| `GET /v1/projects/{id}/vcs/diff?from=A&to=B[&prefix=P]` | Compute changed paths entirely server-side without downloading blobs |
 | `GET/PUT /v1/projects/{id}/vcs/refs/{branch}` | Read or fast-forward-checked update of a VCS lane tip (publishes SSE event) |
 
 Use `siltpm watch [--auto-sync]` to subscribe to `GET /v1/projects/{id}/events` directly from your terminal.

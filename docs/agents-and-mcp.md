@@ -85,13 +85,27 @@ siltpm -p Portfolio mcp serve --allow-write
 
 Submissions via `siltpm_submit` enter the `review` state and still require local verification and approval. The MCP server never exposes shell execution, credentials, other projects, or self-approval.
 
+## Multi-project orchestration & autonomy policy
+
+Configure per-project limits and dispatch ready tasks in dependency order across one or more projects:
+
+```sh
+siltpm policy --mode review --agent claude --jobs 2 --attempts 3 --timeout 3m
+siltpm policy --route T2=codex              # override adapter for a single task
+siltpm orchestrate --budget 8               # preview single-project dispatch
+siltpm orchestrate --apply --budget 8       # execute & recover expired runs
+siltpm orchestrate --portfolio --budget 8 --apply   # cross-project under one shared budget
+```
+
+`review` (default) always requires human approval. `checked` auto-approves only text results that pass a required task check — file and lane proposals always require explicit review.
+
 ## Fail-closed Docker sandbox
 
 For isolated command execution against a clean copy of a local Git repository:
 
-```powershell
+```sh
 siltpm sandbox status
-siltpm sandbox run --image golang:1.24 -- go test ./...
+siltpm sandbox run --image golang:1.27-alpine -- go test ./...
 ```
 
 Guarantees:

@@ -1,6 +1,14 @@
 # Commands Reference
 
-All commands support global flags:
+## Synopsis
+
+```text
+siltpm [-p PROJECT] [--json] [--no-input] [--claim-token TOKEN] <command> [args...] [flags]
+```
+
+Machine-readable contract for AI agents: see [AGENTS.md](../AGENTS.md) and [llms.txt](../llms.txt).
+
+## Global flags
 
 | Flag | Description |
 | --- | --- |
@@ -140,6 +148,8 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 | `siltpm repo add NAME PATH` | Link an additional Git repository root |
 | `siltpm repo attach TASK REV [--repo NAME]` | Link a verified commit SHA as a task resource |
 | `siltpm repo remove NAME` | Unlink an extra repository |
+| `siltpm git clone URL [DIR] [--branch B]` | Clone a Git repo, link a Silt project, and save the initial snapshot |
+| `siltpm git fetch\|pull\|push\|sync [--remote R]` | Fast-forward-safe Git sync with automatic pre- and post-update safety snapshots |
 | `siltpm command add NAME -- PROGRAM [ARGS...]` | Register a local-only shortcut command (never exported or synced) |
 | `siltpm command run NAME [--yes] [--timeout 5m]` | Preview command; requires `--yes` to execute on host |
 | `siltpm command remove NAME` | Delete a shortcut |
