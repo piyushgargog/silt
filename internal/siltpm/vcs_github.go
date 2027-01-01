@@ -157,6 +157,9 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 	if err := noPendingMerge(p.Root); err != nil {
 		return nil, err
 	}
+	if err := vcsRunHook(p.Root, "pre-publish"); err != nil {
+		return nil, err
+	}
 	if err := ensureSiltIgnored(p.Root); err != nil {
 		return nil, err
 	}

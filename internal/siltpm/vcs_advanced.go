@@ -23,9 +23,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// ── 1. Binary delta-compressed packfile (SLPK v1) ───────────────────────────
+// ── 1. Binary delta-compressed packfile (SLPK v2 rolling-window delta) ──────
 
-const slpkMagic = "SLPK1\x00\x00\x00"
+const slpkMagic = "SLPK2\x00\x00\x00"
+const deltaChunk = 16
 
 type packIndexEntry struct {
 	Hash   string `json:"hash"`
@@ -36,6 +37,7 @@ type packIndexEntry struct {
 }
 
 type packIndex struct {
+	Version  int                       `json:"version,omitempty"` // 0/1 = SLPK1 prefix/suffix, 2 = SLPK2 rolling copy/lit
 	PackFile string                    `json:"pack_file"`
 	Created  string                    `json:"created"`
 	Entries  map[string]packIndexEntry `json:"entries"`
@@ -43,30 +45,102 @@ type packIndex struct {
 
 func vcsPacksDir(root string) string { return filepath.Join(vcsDir(root), "packs") }
 
-// encodeDelta encodes target relative to base using shared prefix + suffix + middle literal.
-// Header: [4B prefixLen][4B suffixLen][4B midLen][midBytes]
-func encodeDelta(base, target []byte) []byte {
-	pref := 0
-	maxP := min(len(base), len(target))
-	for pref < maxP && base[pref] == target[pref] {
-		pref++
+func hashChunk16(b []byte) uint64 {
+	// FNV-1a 64-bit over deltaChunk bytes for fast sliding-window matching.
+	var h uint64 = 14695981039346656037
+	for _, c := range b {
+		h ^= uint64(c)
+		h *= 1099511628211
 	}
-	bRem := base[pref:]
-	tRem := target[pref:]
-	suf := 0
-	maxS := min(len(bRem), len(tRem))
-	for suf < maxS && bRem[len(bRem)-1-suf] == tRem[len(tRem)-1-suf] {
-		suf++
-	}
-	mid := tRem[:len(tRem)-suf]
-	out := make([]byte, 12+len(mid))
-	binary.LittleEndian.PutUint32(out[0:4], uint32(pref))
-	binary.LittleEndian.PutUint32(out[4:8], uint32(suf))
-	binary.LittleEndian.PutUint32(out[8:12], uint32(len(mid)))
-	copy(out[12:], mid)
-	return out
+	return h
 }
 
+// encodeDeltaV2 encodes target against base with copy(off,len) and lit(len,bytes) opcodes.
+// Opcode stream: [0][4B off][4B len] | [1][4B len][raw bytes]
+func encodeDeltaV2(base, target []byte) []byte {
+	index := make(map[uint64]int, len(base)/deltaChunk+1)
+	for off := 0; off+deltaChunk <= len(base); off += deltaChunk {
+		h := hashChunk16(base[off : off+deltaChunk])
+		if _, exists := index[h]; !exists {
+			index[h] = off
+		}
+	}
+	var out bytes.Buffer
+	var litStart = -1
+	flushLit := func(end int) {
+		if litStart < 0 || end <= litStart {
+			return
+		}
+		chunk := target[litStart:end]
+		out.WriteByte(1)
+		var hdr [4]byte
+		binary.LittleEndian.PutUint32(hdr[:], uint32(len(chunk)))
+		out.Write(hdr[:])
+		out.Write(chunk)
+		litStart = -1
+	}
+	for i := 0; i < len(target); {
+		if i+deltaChunk <= len(target) {
+			if baseOff, ok := index[hashChunk16(target[i:i+deltaChunk])]; ok && bytes.Equal(base[baseOff:baseOff+deltaChunk], target[i:i+deltaChunk]) {
+				flushLit(i)
+				matchLen := deltaChunk
+				for baseOff+matchLen < len(base) && i+matchLen < len(target) && base[baseOff+matchLen] == target[i+matchLen] {
+					matchLen++
+				}
+				out.WriteByte(0)
+				var hdr [8]byte
+				binary.LittleEndian.PutUint32(hdr[0:4], uint32(baseOff))
+				binary.LittleEndian.PutUint32(hdr[4:8], uint32(matchLen))
+				out.Write(hdr[:])
+				i += matchLen
+				continue
+			}
+		}
+		if litStart < 0 {
+			litStart = i
+		}
+		i++
+	}
+	flushLit(len(target))
+	return out.Bytes()
+}
+
+func decodeDeltaV2(base, delta []byte) ([]byte, error) {
+	var out bytes.Buffer
+	for i := 0; i < len(delta); {
+		op := delta[i]
+		i++
+		switch op {
+		case 0:
+			if i+8 > len(delta) {
+				return nil, fail(7, "truncated copy opcode in pack delta")
+			}
+			off := int(binary.LittleEndian.Uint32(delta[i : i+4]))
+			ln := int(binary.LittleEndian.Uint32(delta[i+4 : i+8]))
+			i += 8
+			if off < 0 || ln < 0 || off+ln > len(base) {
+				return nil, fail(7, "out-of-bounds copy opcode in pack delta")
+			}
+			out.Write(base[off : off+ln])
+		case 1:
+			if i+4 > len(delta) {
+				return nil, fail(7, "truncated literal opcode in pack delta")
+			}
+			ln := int(binary.LittleEndian.Uint32(delta[i : i+4]))
+			i += 4
+			if ln < 0 || i+ln > len(delta) {
+				return nil, fail(7, "out-of-bounds literal opcode in pack delta")
+			}
+			out.Write(delta[i : i+ln])
+			i += ln
+		default:
+			return nil, fail(7, "unknown opcode %d in pack delta", op)
+		}
+	}
+	return out.Bytes(), nil
+}
+
+// decodeDelta decodes legacy SLPK1 prefix/suffix/mid deltas.
 func decodeDelta(base, delta []byte) ([]byte, error) {
 	if len(delta) < 12 {
 		return nil, fail(7, "corrupt pack delta header")
@@ -164,7 +238,11 @@ func vcsReadPackBlobDepth(root, h string, depth int) ([]byte, bool, error) {
 			if !found {
 				return nil, false, fail(7, "missing delta base %s for %s", entry.Base, h)
 			}
-			raw, err = decodeDelta(baseBytes, payload)
+			if idx.Version >= 2 {
+				raw, err = decodeDeltaV2(baseBytes, payload)
+			} else {
+				raw, err = decodeDelta(baseBytes, payload)
+			}
 			if err != nil {
 				return nil, false, err
 			}
@@ -178,7 +256,7 @@ func vcsReadPackBlobDepth(root, h string, depth int) ([]byte, bool, error) {
 	return nil, false, nil
 }
 
-func vcsPackObjects(root string, verify bool) (map[string]any, error) {
+func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 	snaps, err := vcsListSnapshots(root, "", "", 0)
 	if err != nil {
 		return nil, err
@@ -260,7 +338,7 @@ func vcsPackObjects(root string, verify bool) (map[string]any, error) {
 			chosenEnc := fullEnc
 			chosenBase := ""
 			if baseItem != nil && len(it.raw) > 0 && len(baseItem.raw) > 0 {
-				delta := encodeDelta(baseItem.raw, it.raw)
+				delta := encodeDeltaV2(baseItem.raw, it.raw)
 				deltaEnc, err := gzipBytes(delta)
 				if err == nil && len(deltaEnc)+48 < len(fullEnc) {
 					chosenEnc = deltaEnc
@@ -288,6 +366,7 @@ func vcsPackObjects(root string, verify bool) (map[string]any, error) {
 	}
 	idSum := sha256.Sum256(packBuf.Bytes())
 	packID := hex.EncodeToString(idSum[:16])
+	idx.Version = 2
 	idx.PackFile = "pack-" + packID + ".slpk"
 	packPath := filepath.Join(vcsPacksDir(root), idx.PackFile)
 	idxPath := filepath.Join(vcsPacksDir(root), "pack-"+packID+".idx")
@@ -298,22 +377,33 @@ func vcsPackObjects(root string, verify bool) (map[string]any, error) {
 	if err := vcsWriteAtomic(idxPath, idxBytes, 0600); err != nil {
 		return nil, err
 	}
-	if verify {
+	if verify || prune {
 		for _, h := range packedBlobs {
 			if _, found, err := vcsReadPackBlob(root, h); err != nil || !found {
 				return nil, fail(7, "pack verify failed for blob %s: %v", h, err)
 			}
 		}
 	}
+	pruned := 0
+	if prune {
+		for _, h := range packedBlobs {
+			loose := filepath.Join(vcsDir(root), "objects", h[:2], h[2:])
+			if os.Remove(loose) == nil {
+				pruned++
+			}
+		}
+	}
 	return map[string]any{
 		"pack_id":    packID,
 		"pack_file":  idx.PackFile,
+		"version":    2,
 		"blobs":      len(packedBlobs),
 		"deltas":     deltaCount,
+		"pruned":     pruned,
 		"raw_bytes":  rawTotal,
 		"pack_bytes": packBuf.Len(),
 		"ratio":      fmt.Sprintf("%.2fx", float64(max(int64(1), rawTotal))/float64(max(1, packBuf.Len()))),
-		"verified":   verify,
+		"verified":   verify || prune,
 	}, nil
 }
 
@@ -469,18 +559,20 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 			return fail(3, "link a project directory first")
 		}
 		verify, _ := c.Flags().GetBool("verify")
+		prune, _ := c.Flags().GetBool("prune")
 		var res map[string]any
 		err := vcsWithLock(p.Root, func() error {
 			var e error
-			res, e = vcsPackObjects(p.Root, verify)
+			res, e = vcsPackObjects(p.Root, verify, prune)
 			return e
 		})
 		if err != nil {
 			return err
 		}
-		return a.out(res, "Packed %v blob(s) (%v deltas): %v B -> %v B (%v)", res["blobs"], res["deltas"], res["raw_bytes"], res["pack_bytes"], res["ratio"])
+		return a.out(res, "Packed %v blob(s) (%v deltas, %v pruned): %v B -> %v B (%v)", res["blobs"], res["deltas"], res["pruned"], res["raw_bytes"], res["pack_bytes"], res["ratio"])
 	})
 	packCmd.Flags().Bool("verify", true, "Verify every packed blob's SHA-256 round-trip")
+	packCmd.Flags().Bool("prune", false, "Remove loose objects after verifying pack integrity")
 
 	// snap reflog [--limit N]
 	reflogCmd := a.projectCommand(grp, "reflog", "Inspect snapshot HEAD history as HEAD@{n} entries", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
@@ -1235,6 +1327,20 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		return a.out(map[string]any{"output": out}, "Submodules updated")
 	})
 	subUpd.Flags().Bool("yes", false, "Confirm running submodule update")
+	subAdd := a.projectCommand(subGrp, "add URL PATH", "Register a Git submodule (requires --yes)", cobra.ExactArgs(2), func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fail(3, "link a project directory first")
+		}
+		if yes, _ := c.Flags().GetBool("yes"); !yes {
+			return fail(5, "pass --yes to add submodule %s at %s", args[0], args[1])
+		}
+		out, err := gitExec(p.Root, 120*time.Second, "submodule", "add", args[0], args[1])
+		if err != nil {
+			return err
+		}
+		return a.out(map[string]any{"url": args[0], "path": args[1], "output": out}, "Added submodule %s at %s", args[0], args[1])
+	})
+	subAdd.Flags().Bool("yes", false, "Confirm adding submodule")
 
 	// snap lfs track|list|status|store
 	lfsGrp := &cobra.Command{Use: "lfs", Short: "Track large binary assets with SHA-256 pointer files"}
@@ -1296,6 +1402,78 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		})
 		return a.out(matched, "%d LFS-tracked file(s)", len(matched))
 	})
+	lfsStoreDir := func(root string) string { return filepath.Join(vcsDir(root), "lfs") }
+	lfsPush := a.projectCommand(lfsGrp, "push", "Copy LFS-tracked objects to a local/shared directory store with SHA-256 verification", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
+		if p.Root == "" {
+			return fail(3, "link a project directory first")
+		}
+		remote, _ := c.Flags().GetString("remote")
+		if remote == "" {
+			return fail(2, "--remote DIR is required")
+		}
+		pats := loadLFS(p.Root)
+		pushed := 0
+		_ = filepath.WalkDir(p.Root, func(full string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(p.Root, full)
+			slash := filepath.ToSlash(rel)
+			if vcsShouldSkip(slash) {
+				return nil
+			}
+			for _, pat := range pats {
+				if ok, _ := filepath.Match(pat, filepath.Base(slash)); ok {
+					raw, rerr := os.ReadFile(full)
+					if rerr != nil {
+						return nil
+					}
+					sum := sha256.Sum256(raw)
+					h := hex.EncodeToString(sum[:])
+					_ = vcsWriteAtomic(filepath.Join(lfsStoreDir(p.Root), h), raw, 0600)
+					_ = vcsWriteAtomic(filepath.Join(remote, h), raw, 0600)
+					pushed++
+					break
+				}
+			}
+			return nil
+		})
+		return a.out(map[string]any{"pushed": pushed, "remote": remote}, "Pushed %d LFS object(s) to %s", pushed, remote)
+	})
+	lfsPush.Flags().String("remote", "", "Destination LFS store directory")
+	lfsPull := a.projectCommand(lfsGrp, "pull HASH", "Fetch and SHA-256 verify an LFS object from --remote DIR into .siltpm/vcs/lfs", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fail(3, "link a project directory first")
+		}
+		remote, _ := c.Flags().GetString("remote")
+		if remote == "" {
+			return fail(2, "--remote DIR is required")
+		}
+		h := strings.ToLower(strings.TrimSpace(args[0]))
+		if len(h) != 64 {
+			return fail(2, "expected 64-hex SHA-256 LFS hash")
+		}
+		raw, err := os.ReadFile(filepath.Join(remote, h))
+		if err != nil {
+			return fail(3, "LFS object %s not found in %s", h[:12], remote)
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != h {
+			return fail(7, "LFS object %s checksum mismatch", h[:12])
+		}
+		dst := filepath.Join(lfsStoreDir(p.Root), h)
+		if err := vcsWriteAtomic(dst, raw, 0600); err != nil {
+			return err
+		}
+		if outFile, _ := c.Flags().GetString("out"); outFile != "" {
+			if err := os.WriteFile(outFile, raw, 0644); err != nil {
+				return err
+			}
+		}
+		return a.out(map[string]any{"sha256": h, "size": len(raw)}, "Fetched LFS object %s (%d bytes)", h[:12], len(raw))
+	})
+	lfsPull.Flags().String("remote", "", "Source LFS store directory")
+	lfsPull.Flags().String("out", "", "Optional destination file path")
 
 	// snap git-export [REF] — materialize native Git commit object directly from Silt snapshot.
 	a.projectCommand(grp, "git-export [REF]", "Export a Silt snapshot into a native Git commit object (no working tree edits)", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
@@ -1432,4 +1610,6 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		}
 		return a.out(map[string]any{"enabled": state.Enabled, "updated": state.Updated, "dirs_indexed": len(state.Dirs), "dirs_changed": strconv.Itoa(changed)}, "fsmonitor enabled · %d dir(s) cached · %d changed", len(state.Dirs), changed)
 	})
+
+	a.vcsHooksAndToolsCommands(grp)
 }

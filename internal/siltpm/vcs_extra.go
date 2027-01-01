@@ -149,15 +149,43 @@ func vcsCopyStore(srcRoot, dstRoot, branch string, force bool, sparse []string) 
 	return vcsCopyObjects(srcRoot, dstRoot, srcTip, sparse)
 }
 
+func vcsCopySigs(srcRoot, dstRoot string) {
+	srcDir := filepath.Join(vcsDir(srcRoot), "sigs")
+	ents, err := os.ReadDir(srcDir)
+	if err != nil {
+		return
+	}
+	dstDir := filepath.Join(vcsDir(dstRoot), "sigs")
+	for _, e := range ents {
+		if e.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(srcDir, e.Name()))
+		if err == nil {
+			_ = vcsWriteAtomic(filepath.Join(dstDir, e.Name()), raw, 0600)
+		}
+	}
+}
+
 func vcsCopyObjects(srcRoot, dstRoot, srcTip string, sparse []string) (vcsSnapshot, int, int, error) {
+	return vcsCopyObjectsDepth(srcRoot, dstRoot, srcTip, sparse, 0)
+}
+
+func vcsCopyObjectsDepth(srcRoot, dstRoot, srcTip string, sparse []string, maxDepth int) (vcsSnapshot, int, int, error) {
 	// Walk reachable DAG from srcTip and copy missing snapshots + blobs.
+	type item struct {
+		id    string
+		depth int
+	}
 	seenSnaps := map[string]bool{}
-	queue := []string{srcTip}
+	queue := []item{{id: srcTip, depth: 1}}
 	snapsCopied, blobsCopied := 0, 0
 	var tipSnap vcsSnapshot
+	var shallowBounds []string
 	for len(queue) > 0 {
-		cur := queue[0]
+		curItem := queue[0]
 		queue = queue[1:]
+		cur := curItem.id
 		if cur == "" || seenSnaps[cur] {
 			continue
 		}
@@ -187,7 +215,19 @@ func vcsCopyObjects(srcRoot, dstRoot, srcTip string, sparse []string) (vcsSnapsh
 			srcBlob := filepath.Join(vcsDir(srcRoot), "objects", h[:2], h[2:])
 			raw, err := os.ReadFile(srcBlob)
 			if err != nil {
-				return vcsSnapshot{}, snapsCopied, blobsCopied, fmt.Errorf("missing source blob %s: %w", h, err)
+				if os.IsNotExist(err) {
+					plain, perr := vcsReadBlob(srcRoot, h)
+					if perr != nil {
+						return vcsSnapshot{}, snapsCopied, blobsCopied, fmt.Errorf("missing source blob %s: %w", h, err)
+					}
+					gz, gerr := gzipBytes(plain)
+					if gerr != nil {
+						return vcsSnapshot{}, snapsCopied, blobsCopied, gerr
+					}
+					raw = gz
+				} else {
+					return vcsSnapshot{}, snapsCopied, blobsCopied, fmt.Errorf("missing source blob %s: %w", h, err)
+				}
 			}
 			if err = vcsVerifyBlobDigest(raw, h); err != nil {
 				return vcsSnapshot{}, snapsCopied, blobsCopied, err
@@ -208,13 +248,27 @@ func vcsCopyObjects(srcRoot, dstRoot, srcTip string, sparse []string) (vcsSnapsh
 			}
 			snapsCopied++
 		}
-		queue = append(queue, snap.allParents()...)
+		if maxDepth > 0 && curItem.depth >= maxDepth {
+			if len(snap.allParents()) > 0 {
+				shallowBounds = append(shallowBounds, snap.ID)
+			}
+			continue
+		}
+		for _, pid := range snap.allParents() {
+			queue = append(queue, item{id: pid, depth: curItem.depth + 1})
+		}
 	}
+	if len(shallowBounds) > 0 {
+		if err := vcsAddShallow(dstRoot, shallowBounds); err != nil {
+			return vcsSnapshot{}, snapsCopied, blobsCopied, err
+		}
+	}
+	vcsCopySigs(srcRoot, dstRoot)
 	return tipSnap, snapsCopied, blobsCopied, nil
 }
 
 // vcsRebaseDescendantsLocked replays any other lane whose ancestry references
-// a snapshot replaced by amend/squash (jj-style automatic descendant rebase).
+// a snapshot replaced by amend/squash.
 func vcsRebaseDescendantsLocked(root, editedBranch string, replaced map[string]bool, newParent string) ([]string, error) {
 	branches, err := vcsListBranches(root)
 	if err != nil {
@@ -698,6 +752,12 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 				}
 				h.server = strings.TrimRight(remoteDir, "/")
 				tip, sc, bc, err = vcsPullHTTP(p.Root, p.ID, branch, h, force, activeSparse)
+			} else if depth, _ := c.Flags().GetInt("depth"); depth > 0 {
+				srcTip := vcsBranchTip(remoteDir, branch)
+				if srcTip == "" {
+					return fail(3, "remote lane %q not found", branch)
+				}
+				tip, sc, bc, err = vcsCopyObjectsDepth(remoteDir, p.Root, srcTip, activeSparse, depth)
 			} else {
 				tip, sc, bc, err = vcsCopyStore(remoteDir, p.Root, branch, force, activeSparse)
 			}
@@ -747,6 +807,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 	pullCmd.Flags().Bool("no-apply", false, "Fetch objects without changing the active lane tip or working files")
 	pullCmd.Flags().StringSlice("sparse", nil, "Fetch and materialize only matching path prefixes")
 	pullCmd.Flags().Bool("full", false, "Clear any saved sparse filter and pull the full tree")
+	pullCmd.Flags().Int("depth", 0, "Shallow pull: fetch only the latest N reachable snapshots from a local remote")
 	pullCmd.MarkFlagsMutuallyExclusive("full", "sparse")
 	pullCmd.Flags().Bool("tags", false, "Fetch tags and history without changing checkout or lanes")
 	for _, flag := range []string{"force", "no-apply", "sparse", "full"} {

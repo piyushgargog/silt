@@ -57,7 +57,61 @@ type vcsOp struct {
 	Details string `json:"details,omitempty"`
 }
 
-func vcsDir(root string) string { return filepath.Join(root, ".siltpm", "vcs") }
+func vcsWorktreeInfo(root string) (mainRoot, branch string) {
+	b, err := os.ReadFile(filepath.Join(root, ".siltpm", "worktree.json"))
+	if err != nil {
+		return "", ""
+	}
+	var info struct {
+		MainRoot string `json:"main_root"`
+		Branch   string `json:"branch"`
+	}
+	if json.Unmarshal(b, &info) != nil || info.MainRoot == "" {
+		return "", ""
+	}
+	return info.MainRoot, info.Branch
+}
+
+func vcsDir(root string) string {
+	if mainRoot, _ := vcsWorktreeInfo(root); mainRoot != "" {
+		return filepath.Join(mainRoot, ".siltpm", "vcs")
+	}
+	return filepath.Join(root, ".siltpm", "vcs")
+}
+
+func vcsIsShallow(root, snapID string) bool {
+	b, err := os.ReadFile(filepath.Join(vcsDir(root), "shallow.json"))
+	if err != nil {
+		return false
+	}
+	var ids []string
+	if json.Unmarshal(b, &ids) != nil {
+		return false
+	}
+	return slices.Contains(ids, snapID)
+}
+
+func vcsAddShallow(root string, newIDs []string) error {
+	if len(newIDs) == 0 {
+		return nil
+	}
+	path := filepath.Join(vcsDir(root), "shallow.json")
+	var ids []string
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &ids)
+	}
+	for _, id := range newIDs {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	data, err := json.MarshalIndent(ids, "", "  ")
+	if err != nil {
+		return err
+	}
+	return vcsWriteAtomic(path, data, 0600)
+}
 
 func vcsInit(root string) error {
 	base := vcsDir(root)
@@ -74,6 +128,9 @@ func vcsInit(root string) error {
 }
 
 func vcsHead(root string) (string, error) {
+	if _, br := vcsWorktreeInfo(root); br != "" {
+		return br, nil
+	}
 	b, err := os.ReadFile(filepath.Join(vcsDir(root), "HEAD"))
 	if err != nil {
 		return "", err
@@ -628,6 +685,9 @@ func vcsCreateSnapshotLocked(root, branch, taskID, agent, message string, out *v
 			return err
 		}
 	}
+	if err := vcsRunHook(root, "pre-save"); err != nil {
+		return err
+	}
 	tree, modes, err := vcsScanTreeWithModes(root, true)
 	if err != nil {
 		return err
@@ -641,6 +701,7 @@ func vcsCreateSnapshotLocked(root, branch, taskID, agent, message string, out *v
 		return err
 	}
 	vcsAppendOp(root, vcsOp{Action: "save", Branch: branch, SnapID: snap.ID, Details: snap.Message})
+	_ = vcsRunHook(root, "post-save")
 	*out = snap
 	return nil
 }

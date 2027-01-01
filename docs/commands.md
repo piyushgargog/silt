@@ -233,7 +233,7 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 
 | Command | Description |
 | --- | --- |
-| `siltpm snap pack [--verify]` | Pack loose blobs into a delta-compressed `.slpk` packfile with SHA-256 index (read transparently) |
+| `siltpm snap pack [--verify] [--prune]` | Pack loose blobs into an `SLPK2` rolling-delta packfile with SHA-256 index (`--prune` deletes redundant loose objects after verification) |
 | `siltpm snap worktree add PATH [BRANCH]` / `list` / `remove PATH --yes` | Run multiple working checkouts sharing one `.siltpm/vcs` store |
 | `siltpm snap rebase-i BASE --plan "pick\|reword\|squash\|drop ID ..."` | Scriptable rebase planner for humans and agents |
 | `siltpm snap reflog [--limit 30]` | Inspect `HEAD@{n}` operation history |
@@ -242,9 +242,13 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 | `siltpm snap sign [REF] [--ssh --key PATH]` / `verify [REF]` | Detached GPG or SSH snapshot signing and verification |
 | `siltpm snap clean [--yes]` / `mv SRC DST` / `rm PATH --yes` | Workspace cleanup and file helpers |
 | `siltpm snap format-patch FROM..TO --out-dir DIR` / `am PATCH...` | Export and apply numbered patch series |
-| `siltpm snap submodule status` / `update --yes` | Inspect or update pinned submodules |
-| `siltpm snap lfs track PATTERN` / `list` / `status` | Track large binary assets by SHA-256 pointer |
-| `siltpm snap git-export [REF]` | Materialize a native Git commit object from a snapshot without editing the working tree |
+| `siltpm snap submodule status` / `add URL PATH --yes` / `update --yes` | Inspect, register, or update pinned submodules |
+| `siltpm snap lfs track PATTERN` / `list` / `status` / `push --remote DIR` / `pull HASH --remote DIR` | Track and sync large binary assets by SHA-256 pointer |
+| `siltpm snap git-export [REF]` / `git-object SHA` | Export snapshots to Git objects or read loose `.git/objects` directly in Go |
+| `siltpm snap commit-graph write\|status` | Build or inspect the topological reachability cache |
+| `siltpm snap hooks init\|list\|enable --yes\|disable` | Opt-in local lifecycle hooks (`pre-save`, `post-save`, `pre-publish`) |
+| `siltpm snap watch [--interval 500ms] [--auto-save]` | Watch workspace changes live with optional auto-snapshot |
+| `siltpm snap pull REMOTE [LANE] --depth N` | Shallow pull latest `N` reachable snapshots (recorded in `shallow.json` for `fsck`) |
 | `siltpm snap fsmonitor enable\|disable\|status` | Directory-mtime cache for large workspaces |
 
 ## Sprints, fields, docs, automation & web dashboard

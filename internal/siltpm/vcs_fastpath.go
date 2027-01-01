@@ -82,6 +82,9 @@ func vcsRunFsck(root string) (map[string]any, error) {
 			}
 		}
 		for _, parent := range s.allParents() {
+			if vcsIsShallow(root, s.ID) {
+				continue
+			}
 			if !seenSnaps[parent] {
 				if _, err := vcsLoadSnapshot(root, parent); err != nil {
 					problems = append(problems, fmt.Sprintf("snapshot %s missing parent %s", s.ID, parent))
