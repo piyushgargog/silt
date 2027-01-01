@@ -11,6 +11,8 @@ permissions:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -19,13 +21,27 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Build cross-platform archives and checksums
+      - name: Extract version
+        id: meta
         shell: bash
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.+-]+)?$ ]] || exit 1
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build cross-platform archives, checksums, and filled manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${GITHUB_REF_NAME#v}"
           go test ./...
           mkdir -p dist stage
-          for target in "windows amd64 .exe zip" "linux amd64 '' tar" "darwin arm64 '' tar" "darwin amd64 '' tar" "linux arm64 '' tar"; do
+          for target in \
+            "windows amd64 .exe zip" \
+            "windows arm64 .exe zip" \
+            "linux amd64 '' tar" \
+            "linux arm64 '' tar" \
+            "darwin amd64 '' tar" \
+            "darwin arm64 '' tar"; do
             set -- $target
             os=$1; arch=$2; ext=$3; kind=$4
             ext=${ext//\'/}
@@ -43,6 +59,31 @@ jobs:
           done
           (cd dist && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
 
+          # Generate ready-to-submit Scoop, Homebrew, and Winget manifests with real SHA-256 digests.
+          win_amd64=$(awk '$2 == "siltpm-windows-amd64.zip" { print $1 }' dist/SHA256SUMS.txt)
+          win_arm64=$(awk '$2 == "siltpm-windows-arm64.zip" { print $1 }' dist/SHA256SUMS.txt)
+          mac_arm64=$(awk '$2 == "siltpm-darwin-arm64.tar.gz" { print $1 }' dist/SHA256SUMS.txt)
+          mac_amd64=$(awk '$2 == "siltpm-darwin-amd64.tar.gz" { print $1 }' dist/SHA256SUMS.txt)
+          lin_arm64=$(awk '$2 == "siltpm-linux-arm64.tar.gz" { print $1 }' dist/SHA256SUMS.txt)
+          lin_amd64=$(awk '$2 == "siltpm-linux-amd64.tar.gz" { print $1 }' dist/SHA256SUMS.txt)
+
+          sed -e "s/REPLACE_WITH_TAG/${ver}/g" -e "s/REPLACE_WITH_SHA256/${win_amd64}/g" \
+            packaging/siltpm.json > dist/siltpm.json
+
+          sed -e "s/REPLACE_WITH_TAG/${ver}/g" \
+              -e "s/REPLACE_WITH_ARM64_SHA256/${mac_arm64}/g" \
+              -e "s/REPLACE_WITH_AMD64_SHA256/${mac_amd64}/g" \
+              -e "s/REPLACE_WITH_LINUX_ARM64_SHA256/${lin_arm64}/g" \
+              -e "s/REPLACE_WITH_LINUX_AMD64_SHA256/${lin_amd64}/g" \
+            packaging/siltpm.rb > dist/siltpm.rb
+
+          sed -e "s/REPLACE_WITH_VERSION/${ver}/g" packaging/winget/piyushgargog.siltpm.yaml > dist/piyushgargog.siltpm.yaml
+          sed -e "s/REPLACE_WITH_VERSION/${ver}/g" packaging/winget/piyushgargog.siltpm.locale.en-US.yaml > dist/piyushgargog.siltpm.locale.en-US.yaml
+          sed -e "s/REPLACE_WITH_VERSION/${ver}/g" \
+              -e "s/REPLACE_WITH_WIN_AMD64_SHA256/${win_amd64^^}/g" \
+              -e "s/REPLACE_WITH_WIN_ARM64_SHA256/${win_arm64^^}/g" \
+            packaging/winget/piyushgargog.siltpm.installer.yaml > dist/piyushgargog.siltpm.installer.yaml
+
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -52,3 +93,72 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+            dist/siltpm.json
+            dist/siltpm.rb
+            dist/piyushgargog.siltpm*.yaml
+
+  windows-installer:
+    needs: build-and-publish
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build Windows amd64 binaries and Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.build-and-publish.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path stage\siltpm-windows-amd64, dist | Out-Null
+          $env:CGO_ENABLED = '0'
+          go build -ldflags "-X github.com/piyushgargog/silt/internal/siltpm.version=$env:GITHUB_REF_NAME" -o stage\siltpm-windows-amd64\siltpm.exe ./cmd/siltpm
+          go build -o stage\siltpm-windows-amd64\siltpmd.exe ./cmd/siltpmd
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" packaging\windows\siltpm.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows setup installer
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/siltpm-windows-amd64-setup.exe
+
+  publish-npm:
+    needs: build-and-publish
+    runs-on: ubuntu-latest
+    if: ${{ secrets.NPM_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish siltpm to npm
+        working-directory: packaging/npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm version "${{ needs.build-and-publish.outputs.version }}" --no-git-tag-version
+          SILTPM_SKIP_DOWNLOAD=1 npm publish --access public
+
+  publish-pypi:
+    needs: build-and-publish
+    runs-on: ubuntu-latest
+    if: ${{ secrets.PYPI_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and publish siltpm to PyPI
+        working-directory: packaging/pypi
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          sed -i 's/^version = .*/version = "${{ needs.build-and-publish.outputs.version }}"/' pyproject.toml
+          pip install --upgrade build twine
+          python -m build
+          twine upload dist/*

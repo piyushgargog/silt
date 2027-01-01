@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "siltpm"
+version = "0.0.0.dev0"
+description = "Silt (CLI: siltpm) — local-first terminal project manager with agent-native snapshot VCS, MCP, and optional team sync"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+keywords = ["silt", "siltpm", "project-manager", "vcs", "ai-agents", "mcp", "cli"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Version Control",
+]
+
+[project.urls]
+Homepage = "https://github.com/piyushgargog/silt"
+Repository = "https://github.com/piyushgargog/silt"
+
+[project.scripts]
+siltpm = "siltpm_cli:main_siltpm"
+siltpmd = "siltpm_cli:main_siltpmd"
+
+[tool.setuptools.packages.find]
+where = ["src"]
