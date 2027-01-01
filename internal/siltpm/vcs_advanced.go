@@ -302,6 +302,14 @@ func vcsReadPackBlobDepth(root, h string, depth int) ([]byte, bool, error) {
 		if err != nil {
 			continue
 		}
+		if bytes.HasPrefix(rawIdx, []byte(slix3Magic)) {
+			if sb, found, serr := vcsReadSolidPackBlob(dir, rawIdx, h); serr != nil {
+				return nil, false, serr
+			} else if found {
+				return sb, true, nil
+			}
+			continue
+		}
 		idx, err := decodePackIndex(rawIdx)
 		if err != nil {
 			continue
@@ -699,7 +707,7 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		var res map[string]any
 		err := vcsWithLock(p.Root, func() error {
 			var e error
-			res, e = vcsPackObjects(p.Root, verify, prune, force)
+			res, e = vcsPackObjectsSolid(p.Root, verify, prune, force)
 			return e
 		})
 		if err != nil {

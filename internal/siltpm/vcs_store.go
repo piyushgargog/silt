@@ -430,21 +430,36 @@ func vcsShouldSkip(rel string) bool {
 // vcsScanTreeWithModes hashes eligible regular files respecting built-in
 // exclusions plus nested .gitignore and .siltpmignore rules, capturing mode bits.
 func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[string]uint32, error) {
+	return vcsScanTreeWithBase(root, writeBlobs, nil)
+}
+
+func vcsScanTreeWithBase(root string, writeBlobs bool, preloaded *vcsSnapshot) (map[string]string, map[string]uint32, error) {
 	tree, modes, err := vcsDiskTree(root, writeBlobs)
 	if err != nil {
 		return nil, nil, err
 	}
 	// Sparse omissions are inherited, never recorded as deletions.
 	if prefixes := vcsLoadSparse(root); len(prefixes) > 0 || runtime.GOOS == "windows" {
-		branch, err := vcsHead(root)
-		if err != nil {
-			return nil, nil, err
-		}
-		if tip := vcsBranchTip(root, branch); tip != "" {
-			base, err := vcsLoadSnapshot(root, tip)
+		var base vcsSnapshot
+		haveBase := false
+		if preloaded != nil {
+			base = *preloaded
+			haveBase = true
+		} else {
+			branch, err := vcsHead(root)
 			if err != nil {
 				return nil, nil, err
 			}
+			if tip := vcsBranchTip(root, branch); tip != "" {
+				s, err := vcsLoadSnapshot(root, tip)
+				if err != nil {
+					return nil, nil, err
+				}
+				base = s
+				haveBase = true
+			}
+		}
+		if haveBase {
 			for rel, h := range base.Tree {
 				// Windows does not expose the executable bit in FileMode.
 				if runtime.GOOS == "windows" && tree[rel] != "" && base.Modes[rel]&0111 != 0 && modes[rel] == 0 {

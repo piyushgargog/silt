@@ -193,6 +193,7 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 		tip := vcsBranchTip(root, branch)
 		baseTree := map[string]string{}
 		var baseModes map[string]uint32
+		var preloaded *vcsSnapshot
 		if tip != "" {
 			s, err := vcsLoadSnapshot(root, tip)
 			if err != nil {
@@ -200,8 +201,9 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 			}
 			baseTree = s.Tree
 			baseModes = s.Modes
+			preloaded = &s
 		}
-		curTree, curModes, err := vcsScanTreeWithModes(root, false)
+		curTree, curModes, err := vcsScanTreeWithBase(root, false, preloaded)
 		if err != nil {
 			return a.fastErr(err), true
 		}
