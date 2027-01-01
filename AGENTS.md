@@ -52,6 +52,10 @@ This file is the authoritative, terse specification for AI coding agents (Claude
 | Create / switch / delete lane | `siltpm snap branch NAME` / `siltpm snap switch NAME` / `siltpm snap branch -d NAME` |
 | Merge lane (3-way LCA) | `siltpm snap merge LANE --agent <id> --json` |
 | Automated bug hunt | `siltpm snap bisect run --good G --bad B -- <cmd>` |
+| Inspect snapshot / diff | `siltpm snap show [REF] [--patch] --json` |
+| Undo last snapshot | `siltpm snap undo [--hard] --json` |
+| Search history (read-only) | `siltpm snap grep PATTERN [REF] [-i] --json` |
+| Export clean archive | `siltpm snap archive [REF] --out file.tar.gz` |
 | Verify VCS integrity | `siltpm snap fsck --json` |
 | Push milestone to GitHub | `siltpm snap publish "MSG" --json` |
 | Git sync (FF-only) | `siltpm git fetch` / `siltpm git pull` / `siltpm git push` / `siltpm git sync --json` |

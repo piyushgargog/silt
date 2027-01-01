@@ -733,26 +733,75 @@ func vcsListSnapshots(root, branch, taskID string, limit int) ([]vcsSnapshot, er
 	if err != nil {
 		return nil, err
 	}
-	var all []vcsSnapshot
+	var names []string
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
 		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+	}
+	if len(names) == 0 {
+		return []vcsSnapshot{}, nil
+	}
+	type loaded struct {
+		s    vcsSnapshot
+		keep bool
+		err  error
+	}
+	res := make([]loaded, len(names))
+	workers := 1
+	if len(names) >= 16 {
+		workers = min(runtime.GOMAXPROCS(0), 4)
+	}
+	loadOne := func(i int) {
+		name := names[i]
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			return nil, err
+			res[i].err = err
+			return
 		}
 		var s vcsSnapshot
-		if json.Unmarshal(data, &s) != nil || s.ID+".json" != e.Name() {
-			return nil, fail(7, "invalid snapshot file %s", e.Name())
+		if json.Unmarshal(data, &s) != nil || s.ID+".json" != name {
+			res[i].err = fail(7, "invalid snapshot file %s", name)
+			return
 		}
 		if branch != "" && s.Branch != branch {
-			continue
+			return
 		}
 		if taskID != "" && !strings.EqualFold(s.Task, taskID) {
-			continue
+			return
 		}
-		all = append(all, s)
+		res[i] = loaded{s: s, keep: true}
+	}
+	if workers == 1 {
+		for i := range names {
+			loadOne(i)
+		}
+	} else {
+		jobs := make(chan int, len(names))
+		for i := range names {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					loadOne(i)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	var all []vcsSnapshot
+	for _, r := range res {
+		if r.err != nil {
+			return nil, r.err
+		}
+		if r.keep {
+			all = append(all, r.s)
+		}
 	}
 	slices.SortFunc(all, func(a, b vcsSnapshot) int { return strings.Compare(b.At, a.At) })
 	if limit > 0 && len(all) > limit {

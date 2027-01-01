@@ -179,6 +179,11 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 | `siltpm snap abort` | Restore the pre-merge snapshot and clear pending merge state |
 | `siltpm snap blame FILE [REF]` | Show first-parent line origins for a file |
 | `siltpm snap bisect GOOD BAD \| start\|good\|bad\|status\|reset\|run` | Stateless midpoint lookup, stateful interactive bisect, or automated `bisect run --good G --bad B -- CMD` |
+| `siltpm snap show [REF] [--patch]` | Show full 64-hex Merkle ID, `tree_hash`, metadata, changed files, and optional unified diff |
+| `siltpm snap undo [--hard]` | Undo the latest snapshot on the current lane (soft keeps edits; `--hard` restores tree) |
+| `siltpm snap archive [REF] --out FILE` | Export any snapshot, tag, or lane to a clean `.zip` or `.tar.gz` archive (preserves `+x` modes) |
+| `siltpm snap grep PATTERN [REF] [-i]` | Search text across any snapshot, tag, or lane without checking it out (skips binaries) |
+| `siltpm snap status [-s\|--short]` | Compare working tree against lane tip (`-s` emits compact `A/M/D path` lines) |
 | `siltpm git tag-push\|tag-import NAME [--yes]` | Mirror a verified Silt release tag to or from Git |
 
 ## Releases, portfolio & orchestration

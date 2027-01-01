@@ -177,7 +177,10 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 
 	switch sub {
 	case "status":
-		if len(rest) != 0 {
+		short := false
+		if len(rest) == 1 && (rest[0] == "-s" || rest[0] == "--short") {
+			short = true
+		} else if len(rest) != 0 {
 			return 0, false
 		}
 		branch, err := vcsHead(root)
@@ -202,6 +205,20 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 		d := vcsCompareModes(baseTree, curTree, baseModes, curModes)
 		d.From = tip
 		d.To = "working-tree"
+		if short {
+			var lines []string
+			for _, f := range d.Added {
+				lines = append(lines, "A "+f)
+			}
+			for _, f := range d.Modified {
+				lines = append(lines, "M "+f)
+			}
+			for _, f := range d.Deleted {
+				lines = append(lines, "D "+f)
+			}
+			_ = a.out(d, "%s", strings.Join(lines, "\n"))
+			return 0, true
+		}
 		tipLabel := shortSnapID(tip)
 		if tipLabel == "" {
 			tipLabel = "(no snapshots yet)"
