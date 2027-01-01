@@ -1,6 +1,6 @@
 # Silt
 
-A local-first project manager for the terminal (`v0.3.0`). Use the `siltpm` command for the cross-project dashboard and `siltpm resume` to pick up a linked project with its recent memory, tasks, and history. Ordinary commands work offline against SQLite. Explicit agent delegation (`claude` default, `codex`, `agy`, `opencode`, `custom`) and team sync (`siltpmd`) opt into external providers or a self-hosted HTTPS server.
+A local-first project manager for the terminal. Use the `siltpm` command for the cross-project dashboard and `siltpm resume` to pick up a linked project with its recent memory, tasks, and history. Ordinary commands work offline against SQLite. Explicit agent delegation (`claude` default, `codex`, `agy`, `opencode`, `custom`) and team sync (`siltpmd`) opt into external providers or a self-hosted HTTPS server.
 
 ## Start in PowerShell
 
@@ -63,6 +63,39 @@ siltpm progress reset
 ```
 
 Overrides display alongside calculated progress until reset and never release blocked tasks. Project completion is explicit and separate from reaching 100%.
+
+## Smart views, urgency, and time-travel
+
+Inspired by Jujutsu (`jj`), Taskwarrior, Beads (`bd`), and terminal Kanban tools:
+
+| Command | Purpose |
+| --- | --- |
+| `siltpm ready [--tag TAG]` | Unblocked, unclaimed actionable tasks ranked by calculated urgency (overdue, due soon, active, priority, milestone, downstream unblock count) |
+| `siltpm board [--tag TAG]` | Tasks grouped into Kanban columns (`READY`, `ACTIVE`, `REVIEW`, `BLOCKED`, `DONE`) |
+| `siltpm graph` | Dependency and parent-child tree showing upstream (`<-`) and downstream (`->`) links |
+| `siltpm chart [--days 14]` | Daily completion bar chart and remaining leaf task count |
+| `siltpm ops [--limit 25]` | Immutable project operation log (`r1`, `r2`, ...) |
+| `siltpm diff REV_FROM [REV_TO]` | Task diff between any two project revisions |
+| `siltpm rollback [REV]` | Safe transactional rollback to an earlier revision (defaults to previous; itself undoable) |
+| `siltpm jsonl export [--out FILE]` | Deterministic UID-sorted JSONL (default `.siltpm/tasks.jsonl`) for clean Git diffs; excludes private notes/journals |
+| `siltpm jsonl import [FILE] [--yes]` | Preview and idempotently import a JSONL project file |
+| `siltpm template save|list|apply|remove` | Reusable task-graph templates with automatic dependency remapping (`--dry-run` supported) |
+| `siltpm doctor` | Check SQLite integrity, pending outbox, adapters (`claude`, `codex`, `agy`, `opencode`, `custom`), `git`, and Docker sandbox readiness |
+
+## Agent-native snapshot VCS (`siltpm snap`)
+
+A built-in content-addressed snapshot VCS stored inside `.siltpm/vcs/` — designed for AI agents without staging friction, destructive commands, or polluting your Git log. Works with or without a Git repository.
+
+| Command | Purpose |
+| --- | --- |
+| `siltpm snap save [MSG] [--task T1] [--agent NAME]` | Snapshot working tree into deduplicated SHA-256 blobs (auto-records a task checkpoint if `--task` is given) |
+| `siltpm snap status` | Compare working tree against current lane tip |
+| `siltpm snap log [--branch B] [--task T1]` | List snapshots filtered by lane or task |
+| `siltpm snap diff [FROM] [TO]` | File & line diff between snapshots or tip vs working tree |
+| `siltpm snap branch [NAME]` | List lanes or create/switch to a new lane (e.g., `agent/T1`) |
+| `siltpm snap switch NAME [--no-restore]` | Auto-save current dirty state, then switch lanes cleanly |
+| `siltpm snap restore SNAP_ID --yes` | Save a safety snapshot first, then restore exact files |
+| `siltpm snap oplog` | Inspect every VCS operation (save, branch, switch, restore) |
 
 ## Memory, handoffs, and snapshots
 

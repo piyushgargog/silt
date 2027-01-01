@@ -109,7 +109,11 @@ func (a *App) dashboard(all bool) error {
 		fmt.Fprintln(&b, "  Start with siltpm init or siltpm project create \"Learn Go\"")
 	}
 	for _, p := range d.Projects {
-		fmt.Fprintf(&b, "  %-19s %-10s %-9s %-15s %s\n", p.Name, p.State, p.Priority, p.Progress.String(), p.Next)
+		bar := "          "
+		if p.Progress.Displayed != nil {
+			bar = progressBar(*p.Progress.Displayed, 10)
+		}
+		fmt.Fprintf(&b, "  %-19s %-10s %-9s %s %-15s %s\n", p.Name, p.State, p.Priority, bar, p.Progress.String(), p.Next)
 	}
 	if !all {
 		fmt.Fprintln(&b, "\nNEEDS ATTENTION")
