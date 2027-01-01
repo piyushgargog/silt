@@ -26,16 +26,17 @@ const vcsMaxFileSize = 50 << 20 // 50 MiB per tracked file blob
 // vcsSnapshot is an immutable content-addressed snapshot of the project tree,
 // linked directly to a Silt task and agent actor without needing Git commits.
 type vcsSnapshot struct {
-	ID      string            `json:"id"`
-	Parent  string            `json:"parent,omitempty"`
-	Parents []string          `json:"parents,omitempty"`
-	Branch  string            `json:"branch"`
-	Task    string            `json:"task,omitempty"`
-	Agent   string            `json:"agent,omitempty"`
-	Message string            `json:"message"`
-	At      string            `json:"at"`
-	Tree    map[string]string `json:"tree"`            // slash-separated relpath -> sha256 hex
-	Modes   map[string]uint32 `json:"modes,omitempty"` // optional POSIX file modes (e.g., 0755)
+	ID       string            `json:"id"`
+	Parent   string            `json:"parent,omitempty"`
+	Parents  []string          `json:"parents,omitempty"`
+	Branch   string            `json:"branch"`
+	Task     string            `json:"task,omitempty"`
+	Agent    string            `json:"agent,omitempty"`
+	Message  string            `json:"message"`
+	At       string            `json:"at"`
+	TreeHash string            `json:"tree_hash,omitempty"` // canonical 64-hex SHA-256 Merkle tree digest
+	Tree     map[string]string `json:"tree"`                // slash-separated relpath -> sha256 hex
+	Modes    map[string]uint32 `json:"modes,omitempty"`     // optional POSIX file modes (e.g., 0755)
 }
 
 func (s vcsSnapshot) allParents() []string {
@@ -582,17 +583,17 @@ func writeDetached(root, branch string, parents []string, taskID, agent, message
 		parent = parents[0]
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	rawID := sha256.Sum256([]byte(fmt.Sprintf("%s|%v|%s|%s|%s|%v", branch, parents, taskID, agent, now, tree)))
-	id := "s" + hex.EncodeToString(rawID[:])[:11]
 	snap := vcsSnapshot{
-		ID: id, Parent: parent, Parents: parents, Branch: branch,
-		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree, Modes: modes,
+		Parent: parent, Parents: parents, Branch: branch,
+		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now,
+		TreeHash: vcsComputeTreeHash(tree, modes), Tree: tree, Modes: modes,
 	}
+	snap.ID = vcsComputeCommitHash(snap)
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return vcsSnapshot{}, err
 	}
-	if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
+	if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", snap.ID+".json"), data, 0600); err != nil {
 		return vcsSnapshot{}, err
 	}
 	return snap, nil
@@ -661,6 +662,10 @@ func vcsLoadSnapshot(root, id string) (vcsSnapshot, error) {
 			}
 			if t, ok := tags[id]; ok {
 				id = t.Snapshot
+			} else if full, perr := vcsResolveHexPrefix(root, id); perr != nil {
+				return snap, perr
+			} else if full != "" {
+				id = full
 			}
 		}
 	}

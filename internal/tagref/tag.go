@@ -14,7 +14,7 @@ type Tag struct {
 	Message  string `json:"message,omitempty"`
 }
 
-var snapshotID = regexp.MustCompile("^s[0-9a-f]{11}$")
+var snapshotID = regexp.MustCompile("^([0-9a-f]{64}|s[0-9a-f]{11})$")
 var namePattern = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_.+/-]*$")
 
 func IsSnapshot(id string) bool { return snapshotID.MatchString(id) }

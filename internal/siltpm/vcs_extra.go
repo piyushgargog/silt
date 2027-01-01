@@ -2,7 +2,6 @@ package siltpm
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -255,27 +254,13 @@ func vcsRebaseDescendantsLocked(root, editedBranch string, replaced map[string]b
 			mapping[id] = id
 			return id, nil
 		}
-		// Persist rewritten snapshot without shifting the active lane tip prematurely.
-		parent := ""
-		if len(newParents) > 0 {
-			parent = newParents[0]
-		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		rawID := sha256.Sum256([]byte(fmt.Sprintf("rebase|%s|%v|%s|%s|%s|%v", s.Branch, newParents, s.Task, s.Agent, now, s.Tree)))
-		nid := "s" + hex.EncodeToString(rawID[:])[:11]
-		rewritten := vcsSnapshot{
-			ID: nid, Parent: parent, Parents: newParents, Branch: s.Branch,
-			Task: s.Task, Agent: s.Agent, Message: s.Message, At: now, Tree: s.Tree, Modes: s.Modes,
-		}
-		data, err := json.MarshalIndent(rewritten, "", "  ")
+		// Persist rewritten snapshot with full canonical 256-bit Merkle commit hash.
+		rewritten, err := writeDetached(root, s.Branch, newParents, s.Task, s.Agent, s.Message, s.Tree, s.Modes)
 		if err != nil {
 			return "", err
 		}
-		if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", nid+".json"), data, 0600); err != nil {
-			return "", err
-		}
-		mapping[id] = nid
-		return nid, nil
+		mapping[id] = rewritten.ID
+		return rewritten.ID, nil
 	}
 	for _, br := range branches {
 		if br == editedBranch {
@@ -431,60 +416,16 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		return a.out(result, "Squashed %d snapshots -> %s  [%s]  %s", n, result.ID, result.Branch, result.Message)
 	})
 
-	// Integrity check (fsck): verify every snapshot JSON, parent link, and blob SHA-256.
+	// Integrity check (fsck): verify every snapshot Merkle tree, commit hash, parent link, tag, and blob SHA-256.
 	a.projectCommand(grp, "fsck", "Verify SHA-256 integrity of every snapshot and compressed blob", cobra.NoArgs, func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
-		snaps, err := vcsListSnapshots(p.Root, "", "", 0)
+		report, err := vcsRunFsck(p.Root)
 		if err != nil {
 			return err
 		}
-		var problems []string
-		tags, err := loadTags(p.Root)
-		if err != nil {
-			return err
-		}
-		for _, t := range tags {
-			if _, err := vcsLoadSnapshot(p.Root, t.Snapshot); err != nil {
-				problems = append(problems, "broken tag "+t.Name)
-			}
-		}
-		checkedBlobs := map[string]bool{}
-		for _, s := range snaps {
-			for _, parent := range s.allParents() {
-				if _, err := vcsLoadSnapshot(p.Root, parent); err != nil {
-					problems = append(problems, fmt.Sprintf("snapshot %s missing parent %s", s.ID, parent))
-				}
-			}
-			for rel, h := range s.Tree {
-				if checkedBlobs[h] {
-					continue
-				}
-				checkedBlobs[h] = true
-				data, err := vcsReadBlob(p.Root, h)
-				if err != nil {
-					problems = append(problems, fmt.Sprintf("snapshot %s missing/unreadable blob %.12s (%s)", s.ID, h, rel))
-					continue
-				}
-				sum := sha256.Sum256(data)
-				actual := hex.EncodeToString(sum[:])
-				if actual != h {
-					problems = append(problems, fmt.Sprintf("corrupt blob %s (%s): got %s", h[:12], rel, actual[:12]))
-				}
-			}
-		}
-		report := map[string]any{
-			"ok":            len(problems) == 0,
-			"snapshots":     len(snaps),
-			"tags":          len(tags),
-			"blobs_checked": len(checkedBlobs),
-			"problems":      problems,
-		}
-		if len(problems) > 0 {
-			return fail(7, "VCS integrity check failed (%d issue(s)):\n%s", len(problems), strings.Join(problems, "\n"))
-		}
-		return a.out(report, "VCS fsck OK · %d snapshots · %d blobs verified", len(snaps), len(checkedBlobs))
+		return a.out(report, "VCS fsck OK · %d snapshots · %d blobs verified", report["snapshots"], report["blobs_checked"])
 	})
 
 	// Bridge current lane changes directly into a single milestone Git commit (and optional push).

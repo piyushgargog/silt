@@ -72,6 +72,15 @@ func vcsRunFsck(root string) (map[string]any, error) {
 	seenBlobs := map[string]bool{}
 	var blobs []blobRef
 	for _, s := range snaps {
+		// Cryptographically verify Merkle tree and full commit hash on v1 snapshots.
+		if s.TreeHash != "" {
+			if gotTree := vcsComputeTreeHash(s.Tree, s.Modes); gotTree != s.TreeHash {
+				problems = append(problems, fmt.Sprintf("snapshot %s tampered tree_hash (want %s got %s)", shortSnapID(s.ID), s.TreeHash[:min(12, len(s.TreeHash))], gotTree[:12]))
+			}
+			if gotCommit := vcsComputeCommitHash(s); gotCommit != s.ID {
+				problems = append(problems, fmt.Sprintf("snapshot %s tampered commit metadata (computed %s)", shortSnapID(s.ID), gotCommit[:12]))
+			}
+		}
 		for _, parent := range s.allParents() {
 			if !seenSnaps[parent] {
 				if _, err := vcsLoadSnapshot(root, parent); err != nil {
@@ -144,30 +153,29 @@ func vcsRunFsck(root string) (map[string]any, error) {
 // tryVCSFastPath executes hot local VCS commands (status, save, log, branch
 // list, fsck) directly against .siltpm/vcs/ without opening SQLite or Cobra.
 func (a *App) tryVCSFastPath(args []string) (int, bool) {
-	if len(args) < 2 || args[0] != "snap" {
-		return 0, false
-	}
 	// Bail out on global selector flags or help flags.
+	var filtered []string
 	for _, arg := range args {
 		if arg == "-p" || arg == "--project" || strings.HasPrefix(arg, "--project=") ||
 			arg == "-h" || arg == "--help" || arg == "--task" || strings.HasPrefix(arg, "--task=") {
 			return 0, false
 		}
+		if arg == "--json" {
+			continue
+		}
+		filtered = append(filtered, arg)
+	}
+	if len(filtered) < 2 || filtered[0] != "snap" {
+		return 0, false
 	}
 	root := findFastVCSRoot()
 	if root == "" {
 		return 0, false
 	}
-	// Strip --json from rest for simple parsing.
-	var rest []string
-	for _, arg := range args[2:] {
-		if arg == "--json" {
-			continue
-		}
-		rest = append(rest, arg)
-	}
+	sub := filtered[1]
+	rest := filtered[2:]
 
-	switch args[1] {
+	switch sub {
 	case "status":
 		if len(rest) != 0 {
 			return 0, false
@@ -194,7 +202,7 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 		d := vcsCompareModes(baseTree, curTree, baseModes, curModes)
 		d.From = tip
 		d.To = "working-tree"
-		tipLabel := tip
+		tipLabel := shortSnapID(tip)
 		if tipLabel == "" {
 			tipLabel = "(no snapshots yet)"
 		}
@@ -239,7 +247,7 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 		if err != nil {
 			return a.fastErr(err), true
 		}
-		_ = a.out(snap, "%s  [%s]  %d files  %s", snap.ID, snap.Branch, len(snap.Tree), snap.Message)
+		_ = a.out(snap, "%s  [%s]  %d files  %s", shortSnapID(snap.ID), snap.Branch, len(snap.Tree), snap.Message)
 		return 0, true
 
 	case "log":
@@ -298,7 +306,7 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 			if s.Agent != "" {
 				meta += " · " + s.Agent
 			}
-			lines = append(lines, fmt.Sprintf("%s  [%s]  %d files  %s", s.ID, meta, len(s.Tree), s.Message))
+			lines = append(lines, fmt.Sprintf("%s  [%s]  %d files  %s", shortSnapID(s.ID), meta, len(s.Tree), s.Message))
 		}
 		_ = a.out(list, "%s", strings.Join(lines, "\n"))
 		return 0, true
@@ -332,7 +340,7 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 			if br == cur {
 				mark = "* "
 			}
-			tip := vcsBranchTip(root, br)
+			tip := shortSnapID(vcsBranchTip(root, br))
 			if tip == "" {
 				tip = "(empty)"
 			}
