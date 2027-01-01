@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,9 +93,11 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 			return err
 		}
 		baseTree := map[string]string{}
+		baseModes := map[string]uint32{}
 		if lcaID != "" {
 			if base, err := vcsLoadSnapshot(root, lcaID); err == nil {
 				baseTree = base.Tree
+				baseModes = base.Modes
 			}
 		}
 		allPaths := map[string]bool{}
@@ -103,26 +106,52 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 				allPaths[k] = true
 			}
 		}
+		paths := make([]string, 0, len(allPaths))
+		for k := range allPaths {
+			paths = append(paths, k)
+		}
+		slices.Sort(paths)
 		mergedTree := map[string]string{}
-		for rel := range allPaths {
+		mergedModes := map[string]uint32{}
+		pickMode := func(rel string, preferTheirs bool) {
+			bm := baseModes[rel]
+			om := ours.Modes[rel]
+			tm := theirs.Modes[rel]
+			var chosen uint32
+			switch {
+			case preferTheirs:
+				chosen = tm
+			case om == bm && tm != bm:
+				chosen = tm
+			default:
+				chosen = om
+			}
+			if chosen != 0 {
+				mergedModes[rel] = chosen
+			}
+		}
+		for _, rel := range paths {
 			bh, inB := baseTree[rel]
 			oh, inO := ours.Tree[rel]
 			th, inT := theirs.Tree[rel]
 			if oh == th {
 				if inO {
 					mergedTree[rel] = oh
+					pickMode(rel, false)
 				}
 				continue
 			}
 			if oh == bh && inO == inB {
 				if inT {
 					mergedTree[rel] = th
+					pickMode(rel, true)
 				}
 				continue
 			}
 			if th == bh && inT == inB {
 				if inO {
 					mergedTree[rel] = oh
+					pickMode(rel, false)
 				}
 				continue
 			}
@@ -130,8 +159,10 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 				conflicts = append(conflicts, rel)
 				if inO {
 					mergedTree[rel] = oh
+					pickMode(rel, false)
 				} else if inT {
 					mergedTree[rel] = th
+					pickMode(rel, true)
 				}
 				continue
 			}
@@ -156,15 +187,16 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 				return err
 			}
 			mergedTree[rel] = mh
+			pickMode(rel, false)
 		}
-		if err = vcsApplyTreeWithModes(root, mergedTree, ours.Modes); err != nil {
+		if err = vcsApplyTreeWithModes(root, mergedTree, mergedModes); err != nil {
 			return err
 		}
 		if len(conflicts) > 0 {
 			vcsAppendOp(root, vcsOp{Action: "merge-conflict", Branch: cur, SnapID: theirs.ID, Details: strings.Join(conflicts, ",")})
 			return fail(4, "merge conflict in %d file(s): %s (resolve conflict markers and run siltpm snap save)", len(conflicts), strings.Join(conflicts, ", "))
 		}
-		ms, err := vcsSaveSnapshotObj(root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", sourceLane, cur), mergedTree, ours.Modes)
+		ms, err := vcsSaveSnapshotObj(root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", sourceLane, cur), mergedTree, mergedModes)
 		if err != nil {
 			return err
 		}

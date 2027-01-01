@@ -239,8 +239,25 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		}
 		cur, _ := vcsHead(p.Root)
 		if cur != target {
-			if _, err := vcsCreateSnapshot(p.Root, cur, "", "auto", "auto-save before switching to "+target); err != nil {
-				return err
+			curTip := vcsBranchTip(p.Root, cur)
+			needSave := curTip == ""
+			if curTip != "" {
+				curTree, err := vcsScanTree(p.Root, false)
+				if err != nil {
+					return err
+				}
+				tipSnap, err := vcsLoadSnapshot(p.Root, curTip)
+				if err != nil {
+					needSave = true
+				} else {
+					d := vcsCompareTrees(tipSnap.Tree, curTree)
+					needSave = len(d.Added)+len(d.Modified)+len(d.Deleted) > 0
+				}
+			}
+			if needSave {
+				if _, err := vcsCreateSnapshot(p.Root, cur, "", "auto", "auto-save before switching to "+target); err != nil {
+					return err
+				}
 			}
 		}
 		noRestore, _ := c.Flags().GetBool("no-restore")
@@ -249,7 +266,7 @@ func (a *App) vcsCommands(root *cobra.Command) {
 			if err != nil {
 				return err
 			}
-			if err = vcsApplyTree(p.Root, snap.Tree); err != nil {
+			if err = vcsApplyTreeWithModes(p.Root, snap.Tree, snap.Modes); err != nil {
 				return err
 			}
 		}
@@ -268,115 +285,13 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
-		cur, err := vcsHead(p.Root)
-		if err != nil {
-			return err
-		}
 		otherName := args[0]
-		if otherName == cur {
-			return fail(2, "cannot merge lane %q into itself", cur)
-		}
-		theirs, err := vcsLoadSnapshot(p.Root, otherName)
-		if err != nil {
-			return err
-		}
-		// Auto-save current working tree so dirty edits participate safely.
-		ours, err := vcsCreateSnapshot(p.Root, cur, "", "auto", "auto-save before merge from "+otherName)
-		if err != nil {
-			return err
-		}
-		lcaID, err := vcsFindLCA(p.Root, ours.ID, theirs.ID)
-		if err != nil {
-			return err
-		}
-		baseTree := map[string]string{}
-		if lcaID != "" {
-			if base, err := vcsLoadSnapshot(p.Root, lcaID); err == nil {
-				baseTree = base.Tree
-			}
-		}
-		allPaths := map[string]bool{}
-		for _, tr := range []map[string]string{baseTree, ours.Tree, theirs.Tree} {
-			for k := range tr {
-				allPaths[k] = true
-			}
-		}
-		paths := make([]string, 0, len(allPaths))
-		for k := range allPaths {
-			paths = append(paths, k)
-		}
-		slices.Sort(paths)
-
-		mergedTree := map[string]string{}
-		var conflicts []string
-		for _, rel := range paths {
-			bh, inB := baseTree[rel]
-			oh, inO := ours.Tree[rel]
-			th, inT := theirs.Tree[rel]
-			if oh == th {
-				if inO {
-					mergedTree[rel] = oh
-				}
-				continue
-			}
-			if oh == bh && inO == inB {
-				if inT {
-					mergedTree[rel] = th
-				}
-				continue
-			}
-			if th == bh && inT == inB {
-				if inO {
-					mergedTree[rel] = oh
-				}
-				continue
-			}
-			// Modify vs delete conflict.
-			if !inO || !inT {
-				conflicts = append(conflicts, rel)
-				if inO {
-					mergedTree[rel] = oh
-				} else if inT {
-					mergedTree[rel] = th
-				}
-				continue
-			}
-			var bBytes, oBytes, tBytes []byte
-			if inB {
-				bBytes, _ = vcsReadBlob(p.Root, bh)
-			}
-			oBytes, err = vcsReadBlob(p.Root, oh)
-			if err != nil {
-				return err
-			}
-			tBytes, err = vcsReadBlob(p.Root, th)
-			if err != nil {
-				return err
-			}
-			merged, hasConflict := merge3Text(bBytes, oBytes, tBytes, cur, otherName)
-			if hasConflict {
-				conflicts = append(conflicts, rel)
-			}
-			mh, err := vcsWriteBlob(p.Root, merged)
-			if err != nil {
-				return err
-			}
-			mergedTree[rel] = mh
-		}
-		if err = vcsApplyTree(p.Root, mergedTree); err != nil {
-			return err
-		}
-		if len(conflicts) > 0 {
-			vcsAppendOp(p.Root, vcsOp{Action: "merge-conflict", Branch: cur, SnapID: theirs.ID, Details: strings.Join(conflicts, ",")})
-			return fail(4, "merge conflict in %d file(s): %s (resolve conflict markers and run siltpm snap save)", len(conflicts), strings.Join(conflicts, ", "))
-		}
 		agent, _ := c.Flags().GetString("agent")
-		mergeSnap, err := vcsSaveSnapshotObj(p.Root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", otherName, cur), mergedTree, ours.Modes)
+		mergeSnap, _, err := vcsMergeLaneIntoCurrent(p.Root, otherName, agent)
 		if err != nil {
 			return err
 		}
-		vcsAppendOp(p.Root, vcsOp{Action: "merge", Branch: cur, SnapID: mergeSnap.ID, Details: "merged " + otherName})
-		return a.out(mergeSnap, "Merged %s into %s -> %s (clean)", otherName, cur, mergeSnap.ID)
+		return a.out(mergeSnap, "Merged %s into %s -> %s (clean)", otherName, mergeSnap.Branch, mergeSnap.ID)
 	})
 	mergeCmd.Flags().String("agent", "human", "Actor recording the merge")
 
@@ -415,7 +330,11 @@ func (a *App) vcsCommands(root *cobra.Command) {
 				if err = os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 					return err
 				}
-				if err = os.WriteFile(full, data, 0644); err != nil {
+				mode := os.FileMode(0644)
+				if target.Modes != nil && target.Modes[slash] != 0 {
+					mode = os.FileMode(target.Modes[slash])
+				}
+				if err = os.WriteFile(full, data, mode); err != nil {
 					return err
 				}
 			}
