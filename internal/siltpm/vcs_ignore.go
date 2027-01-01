@@ -11,6 +11,7 @@ import (
 )
 
 type ignoreRule struct {
+	baseDir  string // slash-separated dir where this ignore file lives ("" = root)
 	pattern  string
 	negated  bool
 	dirOnly  bool
@@ -21,10 +22,13 @@ type vcsIgnore struct {
 	rules []ignoreRule
 }
 
-func loadVCSIgnore(root string) vcsIgnore {
-	var ig vcsIgnore
+func (ig *vcsIgnore) loadDir(root, dirRel string) {
+	dirAbs := root
+	if dirRel != "" {
+		dirAbs = filepath.Join(root, filepath.FromSlash(dirRel))
+	}
 	for _, name := range []string{".gitignore", ".siltpmignore"} {
-		data, err := os.ReadFile(filepath.Join(root, name))
+		data, err := os.ReadFile(filepath.Join(dirAbs, name))
 		if err != nil {
 			continue
 		}
@@ -33,7 +37,7 @@ func loadVCSIgnore(root string) vcsIgnore {
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			var r ignoreRule
+			r := ignoreRule{baseDir: dirRel}
 			if strings.HasPrefix(line, "!") {
 				r.negated = true
 				line = strings.TrimPrefix(line, "!")
@@ -56,20 +60,32 @@ func loadVCSIgnore(root string) vcsIgnore {
 			ig.rules = append(ig.rules, r)
 		}
 	}
+}
+
+func loadVCSIgnore(root string) vcsIgnore {
+	var ig vcsIgnore
+	ig.loadDir(root, "")
 	return ig
 }
 
 func (ig vcsIgnore) match(slashPath string, isDir bool) bool {
 	ignored := false
-	base := path.Base(slashPath)
 	for _, r := range ig.rules {
+		rel := slashPath
+		if r.baseDir != "" {
+			prefix := r.baseDir + "/"
+			if !strings.HasPrefix(slashPath, prefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(slashPath, prefix)
+		}
+		base := path.Base(rel)
 		if r.dirOnly && !isDir {
-			// Also ignore files living inside an ignored directory.
-			if !strings.Contains(slashPath, "/") {
+			if !strings.Contains(rel, "/") {
 				continue
 			}
 			dirMatch := false
-			parts := strings.Split(slashPath, "/")
+			parts := strings.Split(rel, "/")
 			for i := 0; i < len(parts)-1; i++ {
 				sub := strings.Join(parts[:i+1], "/")
 				if matchPattern(r, sub, parts[i]) {
@@ -83,7 +99,7 @@ func (ig vcsIgnore) match(slashPath string, isDir bool) bool {
 			ignored = !r.negated
 			continue
 		}
-		if matchPattern(r, slashPath, base) {
+		if matchPattern(r, rel, base) {
 			ignored = !r.negated
 		}
 	}

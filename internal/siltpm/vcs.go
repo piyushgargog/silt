@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const vcsMaxFileSize = 10 << 20 // 10 MiB per tracked file blob
+const vcsMaxFileSize = 50 << 20 // 50 MiB per tracked file blob
 
 // vcsSnapshot is an immutable content-addressed snapshot of the project tree,
 // linked directly to a Silt task and agent actor without needing Git commits.
@@ -31,7 +31,8 @@ type vcsSnapshot struct {
 	Agent   string            `json:"agent,omitempty"`
 	Message string            `json:"message"`
 	At      string            `json:"at"`
-	Tree    map[string]string `json:"tree"` // slash-separated relpath -> sha256 hex
+	Tree    map[string]string `json:"tree"`            // slash-separated relpath -> sha256 hex
+	Modes   map[string]uint32 `json:"modes,omitempty"` // optional POSIX file modes (e.g., 0755)
 }
 
 func (s vcsSnapshot) allParents() []string {
@@ -105,10 +106,7 @@ func vcsSetBranchTip(root, branch, snapID string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		return err
-	}
-	return os.WriteFile(p, []byte(snapID+"\n"), 0600)
+	return vcsWriteAtomic(p, []byte(snapID+"\n"), 0600)
 }
 
 func vcsAppendOp(root string, op vcsOp) {
@@ -145,7 +143,7 @@ func vcsWriteBlob(root string, data []byte) (string, error) {
 	if err := zw.Close(); err != nil {
 		return "", err
 	}
-	return h, os.WriteFile(dst, buf.Bytes(), 0600)
+	return h, vcsWriteAtomic(dst, buf.Bytes(), 0600)
 }
 
 // vcsReadBlob transparently reads both gzip-compressed and legacy raw blobs.
@@ -185,11 +183,12 @@ func vcsShouldSkip(rel string) bool {
 	return false
 }
 
-// vcsScanTree hashes all eligible regular files inside root respecting
-// built-in exclusions plus .gitignore and .siltpmignore rules.
-func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
+// vcsScanTreeWithModes hashes eligible regular files respecting built-in
+// exclusions plus nested .gitignore and .siltpmignore rules, capturing mode bits.
+func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[string]uint32, error) {
 	ig := loadVCSIgnore(root)
 	tree := map[string]string{}
+	modes := map[string]uint32{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -209,6 +208,8 @@ func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
 			if ig.match(slash, true) {
 				return filepath.SkipDir
 			}
+			// Load nested ignore rules scoped to this directory.
+			ig.loadDir(root, slash)
 			return nil
 		}
 		if ig.match(slash, false) {
@@ -235,12 +236,20 @@ func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
 			sum := sha256.Sum256(data)
 			tree[slash] = hex.EncodeToString(sum[:])
 		}
+		if perm := info.Mode().Perm(); perm&0111 != 0 {
+			modes[slash] = uint32(perm)
+		}
 		return nil
 	})
+	return tree, modes, err
+}
+
+func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
+	tree, _, err := vcsScanTreeWithModes(root, writeBlobs)
 	return tree, err
 }
 
-func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, agent, message string, tree map[string]string) (vcsSnapshot, error) {
+func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, agent, message string, tree map[string]string, modes map[string]uint32) (vcsSnapshot, error) {
 	if err := vcsInit(root); err != nil {
 		return vcsSnapshot{}, err
 	}
@@ -260,13 +269,13 @@ func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, ag
 	id := "s" + hex.EncodeToString(rawID[:])[:11]
 	snap := vcsSnapshot{
 		ID: id, Parent: parent, Parents: parents, Branch: branch,
-		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree,
+		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree, Modes: modes,
 	}
 	data, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return vcsSnapshot{}, err
 	}
-	if err = os.WriteFile(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
+	if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
 		return vcsSnapshot{}, err
 	}
 	if err = vcsSetBranchTip(root, branch, id); err != nil {
@@ -276,30 +285,39 @@ func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, ag
 }
 
 func vcsCreateSnapshot(root, branch, taskID, agent, message string) (vcsSnapshot, error) {
+	var snap vcsSnapshot
+	err := vcsWithLock(root, func() error {
+		return vcsCreateSnapshotLocked(root, branch, taskID, agent, message, &snap)
+	})
+	return snap, err
+}
+
+func vcsCreateSnapshotLocked(root, branch, taskID, agent, message string, out *vcsSnapshot) error {
 	if err := vcsInit(root); err != nil {
-		return vcsSnapshot{}, err
+		return err
 	}
 	if branch == "" {
 		var err error
 		branch, err = vcsHead(root)
 		if err != nil {
-			return vcsSnapshot{}, err
+			return err
 		}
 	}
-	tree, err := vcsScanTree(root, true)
+	tree, modes, err := vcsScanTreeWithModes(root, true)
 	if err != nil {
-		return vcsSnapshot{}, err
+		return err
 	}
 	var parents []string
 	if tip := vcsBranchTip(root, branch); tip != "" {
 		parents = []string{tip}
 	}
-	snap, err := vcsSaveSnapshotObj(root, branch, parents, taskID, agent, message, tree)
+	snap, err := vcsSaveSnapshotObj(root, branch, parents, taskID, agent, message, tree, modes)
 	if err != nil {
-		return vcsSnapshot{}, err
+		return err
 	}
 	vcsAppendOp(root, vcsOp{Action: "save", Branch: branch, SnapID: snap.ID, Details: snap.Message})
-	return snap, nil
+	*out = snap
+	return nil
 }
 
 // vcsAutoSnapshot quietly captures a recovery point around agent delegation/approval.
@@ -477,7 +495,7 @@ func vcsBuildPatch(root string, fromTree, toTree map[string]string, toLabel stri
 	return d, nil
 }
 
-func vcsApplyTree(root string, target map[string]string) error {
+func vcsApplyTreeWithModes(root string, target map[string]string, modes map[string]uint32) error {
 	current, err := vcsScanTree(root, false)
 	if err != nil {
 		return err
@@ -488,7 +506,14 @@ func vcsApplyTree(root string, target map[string]string) error {
 		}
 	}
 	for rel, h := range target {
+		perm := os.FileMode(0644)
+		if m, ok := modes[rel]; ok && m != 0 {
+			perm = os.FileMode(m)
+		}
 		if current[rel] == h {
+			if perm&0111 != 0 {
+				_ = os.Chmod(filepath.Join(root, filepath.FromSlash(rel)), perm)
+			}
 			continue
 		}
 		data, err := vcsReadBlob(root, h)
@@ -499,11 +524,15 @@ func vcsApplyTree(root string, target map[string]string) error {
 		if err = os.MkdirAll(filepath.Dir(full), 0755); err != nil {
 			return err
 		}
-		if err = os.WriteFile(full, data, 0644); err != nil {
+		if err = vcsWriteAtomic(full, data, perm); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func vcsApplyTree(root string, target map[string]string) error {
+	return vcsApplyTreeWithModes(root, target, nil)
 }
 
 func vcsListBranches(root string) ([]string, error) {
@@ -925,7 +954,7 @@ func (a *App) vcsCommands(root *cobra.Command) {
 			return fail(4, "merge conflict in %d file(s): %s (resolve conflict markers and run siltpm snap save)", len(conflicts), strings.Join(conflicts, ", "))
 		}
 		agent, _ := c.Flags().GetString("agent")
-		mergeSnap, err := vcsSaveSnapshotObj(p.Root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", otherName, cur), mergedTree)
+		mergeSnap, err := vcsSaveSnapshotObj(p.Root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", otherName, cur), mergedTree, ours.Modes)
 		if err != nil {
 			return err
 		}
@@ -976,7 +1005,7 @@ func (a *App) vcsCommands(root *cobra.Command) {
 			vcsAppendOp(p.Root, vcsOp{Action: "restore", Branch: safety.Branch, SnapID: target.ID, Details: "files=" + strings.Join(files, ",") + " safety=" + safety.ID})
 			return a.out(map[string]any{"restored": target.ID, "files": files, "safety_snapshot": safety.ID}, "Restored %d file(s) from %s (safety: %s)", len(files), target.ID, safety.ID)
 		}
-		if err = vcsApplyTree(p.Root, target.Tree); err != nil {
+		if err = vcsApplyTreeWithModes(p.Root, target.Tree, target.Modes); err != nil {
 			return err
 		}
 		vcsAppendOp(p.Root, vcsOp{Action: "restore", Branch: safety.Branch, SnapID: target.ID, Details: "safety=" + safety.ID})
@@ -1064,4 +1093,6 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		}
 		return a.out(ops, "%s", strings.Join(lines, "\n"))
 	})
+
+	a.vcsExtraCommands(root, grp)
 }
