@@ -63,6 +63,7 @@ This file is the authoritative, terse specification for AI coding agents (Claude
 | Portfolio forecast | `siltpm portfolio --capacity 40 --json` |
 | Multi-project dispatch | `siltpm orchestrate --portfolio --budget N --apply --json` |
 | Release flow | `siltpm release create V` → `approve V` → `publish V` → `manifest V --asset F` |
+| GitHub issues / PRs / CI | `siltpm gh status` / `runs` / `issues [--import]` / `pr checks` (`--yes` on writes) |
 | System health check | `siltpm doctor --json` |
 
 ## 5. Deep References

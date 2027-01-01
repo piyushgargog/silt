@@ -48,8 +48,8 @@ Machine-readable contract for AI agents: see [AGENTS.md](../AGENTS.md) and [llms
 
 | Command | Description |
 | --- | --- |
-| `siltpm add TITLE [flags]` | Add a task (`--parent`, `--after T1,T2`, `--tag`, `--weight`, `--priority`, `--due YYYY-MM-DD`, `--milestone`, `--check`) |
-| `siltpm edit TASK [flags]` | Update task fields (`--title`, `--due`, `--priority`, `--weight`, `--milestone`, `--tag`, `--parent -`, `--after -`, `--check`) |
+| `siltpm add TITLE [flags]` | Add a task (`--parent`, `--after T1,T2`, `--tag`, `--assignee`, `--hours`, `--sprint`, `--weight`, `--priority`, `--due YYYY-MM-DD`, `--milestone`, `--check`) |
+| `siltpm edit TASK [flags]` | Update task fields (`--title`, `--due`, `--priority`, `--weight`, `--assignee -`, `--hours`, `--sprint`, `--milestone`, `--tag`, `--parent -`, `--after -`, `--check`) |
 | `siltpm start TASK` | Mark a ready task active |
 | `siltpm done TASK` | Complete a task with no required check |
 | `siltpm undo TASK` | Reopen a completed task (rejects if downstream tasks are already done) |
@@ -201,3 +201,19 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 | `siltpm inbox PERSON` | Open assignments and shared `@mentions` across active projects |
 | `siltpm policy [--mode paused\|review\|checked] [--jobs N] [--attempts N] [--timeout D] [--route TASK=AGENT]` | Set per-project autonomy, worker limits, attempt budget, and task routing |
 | `siltpm orchestrate [TASK...] [--portfolio] [--apply] [--budget N] [--with-context]` | Preview or dispatch ready tasks in dependency order (single project or cross-project `--portfolio` under one shared run budget) |
+
+## GitHub bridge (Issues, PRs, comments & Actions CI/CD)
+
+Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands require `--yes` or exit `5`):
+
+| Command | Description |
+| --- | --- |
+| `siltpm gh status` | Linked GitHub repo, open PRs, and latest Actions CI runs in one view |
+| `siltpm gh runs [--limit 10]` | List recent GitHub Actions CI/CD workflow runs |
+| `siltpm gh issues [--state open\|closed\|all] [--label L] [--limit 30] [--import]` | List GitHub issues; `--import` syncs them into Silt tasks idempotently (tagged `gh:#N`, closed issues become `done`) |
+| `siltpm gh issue create TITLE [--body B] [--label L] --yes` | Create a GitHub issue |
+| `siltpm gh comment NUMBER BODY --yes` | Post a comment on a GitHub issue or pull request |
+| `siltpm gh pr list` | List open pull requests with review decision |
+| `siltpm gh pr view [NUMBER]` | Inspect pull request metadata, comments, and CI rollup |
+| `siltpm gh pr checks [NUMBER]` | Verify CI/CD checks on a PR (exits `7` if any check failed, cancelled, timed out, or requires action) |
+| `siltpm gh pr create --title T [--body B] [--base BR] [--draft] --yes` | Open a GitHub pull request |

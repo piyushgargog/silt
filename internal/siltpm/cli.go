@@ -177,6 +177,7 @@ func (a *App) commands() *cobra.Command {
 		f.StringSlice("tag", nil, "Comma-separated tags")
 		f.Float64("hours", 0, "Estimated working hours")
 		f.String("sprint", "", "Sprint name")
+		f.String("assignee", "", "Assignee person ('-' to clear)")
 		f.Float64("weight", 1, "Relative weight")
 		f.String("priority", "normal", "high, normal or low")
 		f.String("due", "", "Deadline (YYYY-MM-DD)")
@@ -284,6 +285,7 @@ func (a *App) commands() *cobra.Command {
 	a.bundleCommands(root)
 	a.portfolioCommands(root)
 	a.orchestrationCommands(root)
+	a.ghBridgeCommands(root)
 	add(root, "backup FILE", "Create a consistent backup of all local projects", 1, func(c *cobra.Command, args []string) error {
 		if e := a.backup(args[0]); e != nil {
 			return e
@@ -339,6 +341,14 @@ func (a *App) edit(p *Project, c *cobra.Command, args []string) error {
 	}
 	if f.Changed("sprint") {
 		t.Sprint, _ = f.GetString("sprint")
+	}
+	if f.Changed("assignee") {
+		who, _ := f.GetString("assignee")
+		if who == "-" {
+			t.Assignee = ""
+		} else {
+			t.Assignee = strings.TrimPrefix(strings.TrimSpace(who), "@")
+		}
 	}
 	if f.Changed("weight") {
 		t.Weight, _ = f.GetFloat64("weight")
