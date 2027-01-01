@@ -30,8 +30,8 @@ brew install piyushgargog/tap/siltpm
 scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket
 scoop install siltpm
 
-# Winget (Windows — PR #524709 awaiting merge)
-winget install piyushgargog.siltpm
+# Winget (Windows — pending PR #524709, not yet merged)
+# winget install piyushgargog.siltpm
 
 # Go
 go install github.com/piyushgargog/silt/cmd/siltpm@latest
@@ -59,9 +59,10 @@ siltpm snap publish "Implement auth middleware"
 ## What's Inside
 
 - **Project Management & Memory** — nested weighted tasks, dependency cycle checks, `ops`/`diff`/`rollback` time travel, habits, timers, focus sessions, templates, and token-budgeted `siltpm context`.
-- **Snapshot VCS (`siltpm snap`)** — zero staging area, full 64-hex SHA-256 Merkle tree/commit hashing, `SLPK3`/`SLIX3` delta+solid packs (`--prune`, never-bloat guard), lanes, worktrees, 3-way merge, `amend`/`squash` with auto-rebase, `rebase-i`, `reflog`, `renames`, `blame-follow`, `stash`, `cherry-pick`, `revert`, `bisect run`, signing (`gpg`/SSH), LFS, hooks, `watch`, tags, `fsck`, locked `gc`, shallow & sparse pull.
+- **Snapshot VCS (`siltpm snap`)** — zero staging area, full 64-hex SHA-256 Merkle tree/commit hashing, `SLPK3`/`SLIX3` delta+solid packs (`--prune`, never-bloat guard), lanes, worktrees, 3-way merge, `amend`/`squash` with auto-rebase, `rebase-i`, `reflog`, `renames`, `blame-follow`, `stash`, `cherry-pick`, `revert`, `bisect run`, detached signing (`gpg`/SSH), LFS, opt-in externally trusted hooks, `watch`, tags, `fsck`, locked `gc`, shallow & sparse pull.
+- **Measured Benchmarks (Windows, isolated clones)** — across 13 `ekido-ai` repos (2,325 files): `snap status` `15.7–41.2 ms` vs `git` `35.3–45.2 ms` (`13/13` faster); `SLPK3` pack+prune total `16,957.6 KB` vs `.git` `17,733.8 KB` (`-4.4%`). On `vyana` (827 files): `snap status` `49.9 ms` vs `git` `48.2 ms`, `snap log` `29.4 ms` vs `git` `32.8 ms`, `3,277.1 KB` vs `.git` `3,260.5 KB`.
 - **Git & GitHub Bridge** — `git clone/fetch/pull/push/sync`, `snap from-git`, `snap to-git`, `snap git-export`, pure-Go `snap git-object`, one-command `snap publish` (auto-closes `gh:#N` tasks), `siltpm gh` (`status`, `runs`, `run log-failed`, `issues [--import]`, `pr review/merge/checks/create/diff/checkout`, `gist`, `repo`, `secret`, `variable`), and HMAC-SHA256 `webhook ingest|listen`.
-- **Planning, Automation & Dashboard** — persistent `sprint` (velocity & burndown), custom `field` and `workflow` statuses, event `automation` rules, `notify` & `sla`, deduplicated `attach`, Markdown `doc` wiki, saved `view` filters, `billing` CSV/JSON export, automated `level` balancing, and embedded local `siltpm serve` web dashboard with optional Bearer token & RBAC.
+- **Planning, Automation & Dashboard** — persistent `sprint` (ideal burndown & rolling velocity), custom `field` and `workflow` statuses, event `automation` rules, `notify` & `sla`, deduplicated `attach`, Markdown `doc` wiki, saved `view` filters, `billing` CSV/JSON export, automated `level` balancing, and embedded local `siltpm serve` web dashboard (auth required on non-loopback binds, optional Bearer token & RBAC on loopback).
 - **AI Agents & MCP** — `claude` (default, OAuth-safe), `codex`, `agy` (`gemini`), `opencode`, `custom`, `delegate --lane`, `plan-ai`, `mcp serve`, per-project autonomy `policy`, `orchestrate --portfolio`, and fail-closed Docker sandbox.
 - **Releases, Backups & Team Sync** — `version`/`changelog`/`release` lifecycle, AES-256-GCM encrypted portable bundles, cross-project `portfolio` & `inbox`, and optional self-hosted `siltpmd` (PostgreSQL 17, OIDC, RBAC, SSE `watch`, shared leases, server-side VCS diff).
 

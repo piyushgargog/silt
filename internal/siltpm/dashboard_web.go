@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -84,6 +85,17 @@ func (a *App) pmWebCommand(root *cobra.Command) {
 			if token == "" {
 				return fail(2, "--token-env %s is empty", tokenEnv)
 			}
+		}
+		host, _, herr := net.SplitHostPort(addr)
+		if herr != nil {
+			return fail(2, "invalid --addr %q: %v", addr, herr)
+		}
+		isLoopback := strings.EqualFold(host, "localhost")
+		if ip := net.ParseIP(host); ip != nil {
+			isLoopback = ip.IsLoopback()
+		}
+		if !isLoopback && token == "" {
+			return fail(5, "refusing to bind dashboard on non-loopback address %q without --token-env", addr)
 		}
 		if role != "owner" && role != "editor" && role != "viewer" {
 			return fail(2, "--role must be owner, editor, or viewer")

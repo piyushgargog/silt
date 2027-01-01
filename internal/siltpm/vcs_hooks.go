@@ -3,6 +3,8 @@ package siltpm
 import (
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,19 +20,81 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// ── Opt-in Snapshot Hooks (.siltpm/hooks/) ──────────────────────────────────
+// ── Opt-in Snapshot Hooks (trust stored OUTSIDE the repo in SILTPM_HOME) ────
 
 func vcsHooksDir(root string) string { return filepath.Join(root, ".siltpm", "hooks") }
 
-func vcsHooksEnabled(root string) bool {
-	_, err := os.Stat(filepath.Join(vcsHooksDir(root), "enabled"))
-	return err == nil
+func vcsTrustedHooksPath() (string, error) {
+	base := os.Getenv("SILTPM_HOME")
+	if base == "" {
+		cfg, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(cfg, "Silt")
+	}
+	return filepath.Join(base, "trusted-hooks.json"), nil
 }
 
-// vcsRunHook executes .siltpm/hooks/<name> only when hooks are explicitly enabled.
-// Any non-zero exit aborts the caller (exit 7).
+func vcsLoadTrustedHooks() map[string]map[string]string {
+	out := map[string]map[string]string{}
+	p, err := vcsTrustedHooksPath()
+	if err != nil {
+		return out
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func vcsSaveTrustedHooks(m map[string]map[string]string) error {
+	p, err := vcsTrustedHooksPath()
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	return vcsWriteAtomic(p, data, 0600)
+}
+
+func vcsHooksTrustKey(root string) string {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return filepath.Clean(root)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real)
+	}
+	return filepath.Clean(abs)
+}
+
+func vcsFileSHA256(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func vcsHooksEnabled(root string) bool {
+	trusted := vcsLoadTrustedHooks()
+	_, ok := trusted[vcsHooksTrustKey(root)]
+	return ok
+}
+
+// vcsRunHook executes .siltpm/hooks/<name> ONLY when both the repo path AND the
+// exact SHA-256 digest of that script were explicitly trusted outside the repo.
+// A cloned repo or archive can never self-enable hooks.
 func vcsRunHook(root, name string) error {
-	if !vcsHooksEnabled(root) {
+	trusted := vcsLoadTrustedHooks()
+	allowedScripts, ok := trusted[vcsHooksTrustKey(root)]
+	if !ok {
 		return nil
 	}
 	dir := vcsHooksDir(root)
@@ -38,16 +102,28 @@ func vcsRunHook(root, name string) error {
 	if runtime.GOOS == "windows" {
 		candidates = []string{name + ".ps1", name + ".cmd", name + ".bat", name}
 	}
-	var hookPath string
+	var hookPath, hookName string
 	for _, c := range candidates {
 		p := filepath.Join(dir, c)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			hookPath = p
+			hookName = c
 			break
 		}
 	}
 	if hookPath == "" {
 		return nil
+	}
+	wantHash, approved := allowedScripts[hookName]
+	if !approved {
+		return fail(7, "hook %s is not in your trusted allowlist; run `siltpm snap hooks enable --yes` to review and trust it", hookName)
+	}
+	actualHash, err := vcsFileSHA256(hookPath)
+	if err != nil {
+		return err
+	}
+	if actualHash != wantHash {
+		return fail(7, "hook %s changed since it was trusted; re-run `siltpm snap hooks enable --yes` to re-approve", hookName)
 	}
 	var cmd *exec.Cmd
 	switch strings.ToLower(filepath.Ext(hookPath)) {
@@ -163,24 +239,42 @@ func (a *App) vcsHooksAndToolsCommands(grp *cobra.Command) {
 		}
 		return a.out(map[string]any{"dir": vcsHooksDir(p.Root), "enabled": vcsHooksEnabled(p.Root)}, "Hooks directory ready at %s (run `enable` to opt in)", vcsHooksDir(p.Root))
 	})
-	hEn := a.projectCommand(hGrp, "enable", "Explicitly enable executing scripts in .siltpm/hooks (requires --yes)", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
+	hEn := a.projectCommand(hGrp, "enable", "Explicitly trust current scripts in .siltpm/hooks (stored outside repo in SILTPM_HOME; requires --yes)", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
 		if yes, _ := c.Flags().GetBool("yes"); !yes {
-			return fail(5, "pass --yes to allow running local hook scripts in .siltpm/hooks")
+			return fail(5, "pass --yes to trust and allow running local hook scripts in .siltpm/hooks")
 		}
-		if err := vcsWriteAtomic(filepath.Join(vcsHooksDir(p.Root), "enabled"), []byte("1\n"), 0600); err != nil {
+		hashes := map[string]string{}
+		ents, _ := os.ReadDir(vcsHooksDir(p.Root))
+		for _, e := range ents {
+			if e.IsDir() || e.Name() == "enabled" {
+				continue
+			}
+			h, err := vcsFileSHA256(filepath.Join(vcsHooksDir(p.Root), e.Name()))
+			if err != nil {
+				return err
+			}
+			hashes[e.Name()] = h
+		}
+		trusted := vcsLoadTrustedHooks()
+		trusted[vcsHooksTrustKey(p.Root)] = hashes
+		if err := vcsSaveTrustedHooks(trusted); err != nil {
 			return err
 		}
-		return a.out(map[string]any{"enabled": true}, "Hooks enabled")
+		return a.out(map[string]any{"enabled": true, "trusted_scripts": len(hashes)}, "Hooks enabled (%d script digest(s) pinned outside repo)", len(hashes))
 	})
-	hEn.Flags().Bool("yes", false, "Confirm trusting hook scripts in this project")
-	a.projectCommand(hGrp, "disable", "Disable local hook execution", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
+	hEn.Flags().Bool("yes", false, "Confirm trusting current hook script digests in this project")
+	a.projectCommand(hGrp, "disable", "Revoke local hook trust for this project", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
-		_ = os.Remove(filepath.Join(vcsHooksDir(p.Root), "enabled"))
+		trusted := vcsLoadTrustedHooks()
+		delete(trusted, vcsHooksTrustKey(p.Root))
+		if err := vcsSaveTrustedHooks(trusted); err != nil {
+			return err
+		}
 		return a.out(map[string]any{"enabled": false}, "Hooks disabled")
 	})
 	a.projectCommand(hGrp, "list", "List installed hook files and enabled status", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {

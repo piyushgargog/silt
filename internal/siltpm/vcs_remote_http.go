@@ -174,6 +174,8 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 	queue := []string{tipID}
 	snaps, blobs := 0, 0
 	var tipSnap vcsSnapshot
+	var totalBytes int64
+	const vcsMaxTransferBytes = int64(2 << 30) // 2 GiB cumulative pull cap
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -227,6 +229,10 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 			}
 			if err = vcsVerifyBlobDigest(braw, hash); err != nil {
 				return tipSnap, snaps, blobs, err
+			}
+			totalBytes += int64(len(braw))
+			if totalBytes > vcsMaxTransferBytes {
+				return tipSnap, snaps, blobs, fail(7, "remote pull exceeds %d MiB transfer limit", vcsMaxTransferBytes/(1<<20))
 			}
 			if err = vcsWriteAtomic(dstBlob, braw, 0600); err != nil {
 				return tipSnap, snaps, blobs, err

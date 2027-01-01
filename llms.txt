@@ -7,7 +7,7 @@
 - [skills/siltpm/SKILL.md](skills/siltpm/SKILL.md): Attachable Agent Skill for operating Silt safely end-to-end.
 
 ## Core Documentation
-- [README.md](README.md): Overview, architecture diagram, quick start, Git bridge usage.
+- [README.md](README.md): Overview, install channels, benchmarks, quick start, and Git/GitHub bridge usage.
 - [docs/install.md](docs/install.md): All installation methods (`curl`, PowerShell `irm`, `.exe` setup, `pip`/`pipx`/`uv`, `npm`/`npx`, Scoop, Homebrew, Winget, Go, Docker).
 - [docs/commands.md](docs/commands.md): Full CLI command reference, flags, exit codes, GitHub bridge, webhooks, sprints, fields, docs, automation, packs, releases, portfolio, orchestration.
 - [docs/vcs.md](docs/vcs.md): Snapshot VCS layout, `SLPK3`/`SLIX3` delta+solid packs, worktrees, hooks, shallow/sparse pull, server-side diff, signing, LFS, colocated Git workflow.

@@ -3,6 +3,7 @@ package siltpm
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func (a *App) claim(p *Project, id, worker, token string, ttl time.Duration) (Cl
 }
 
 func (a *App) bridgeCommands(root *cobra.Command) {
-	root.PersistentFlags().StringVar(&a.token, "claim-token", "", "Lease token for a claimed task")
+	root.PersistentFlags().StringVar(&a.token, "claim-token", os.Getenv("SILTPM_CLAIM_TOKEN"), "Lease token for a claimed task (prefer SILTPM_CLAIM_TOKEN env var to avoid process list exposure)")
 	cmd := a.projectCommand(root, "claim TASK", "Reserve a task or renew with --claim-token", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		worker, _ := c.Flags().GetString("worker")
 		ttl, _ := c.Flags().GetDuration("ttl")

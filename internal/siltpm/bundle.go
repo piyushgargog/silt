@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	bundleEncMagic  = "SILTBUND\x01"
-	bundlePBKDFIter = 210000
-	bundleSaltLen   = 16
-	bundleNonceLen  = 12
+	bundleEncMagic      = "SILTBUND\x01"
+	bundlePBKDFIter     = 210000
+	bundleSaltLen       = 16
+	bundleNonceLen      = 12
+	bundleMaxTotalBytes = int64(1 << 30) // 1 GiB cumulative uncompressed cap
 )
 
 func readBundlePassphrase(envName, filePath string) ([]byte, error) {
@@ -360,10 +361,15 @@ func (a *App) unpackBundle(file, dir string, pass []byte) error {
 	if e = vcsInit(tmp); e != nil {
 		return e
 	}
+	var totalRestored int64
 	for h := range hashes {
 		blob, e := read("objects/"+h, vcsMaxFileSize)
 		if e != nil {
 			return e
+		}
+		totalRestored += int64(len(blob))
+		if totalRestored > bundleMaxTotalBytes {
+			return fail(7, "bundle exceeds %d MiB total uncompressed limit", bundleMaxTotalBytes/(1<<20))
 		}
 		got, e := vcsWriteBlob(tmp, blob)
 		if e != nil {

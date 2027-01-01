@@ -558,8 +558,11 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > vcsMaxFileSize {
+		if err != nil || !info.Mode().IsRegular() {
 			return nil
+		}
+		if info.Size() > vcsMaxFileSize {
+			return fail(2, "file %q (%d MiB) exceeds the %d MiB snapshot limit — exclude it in .siltpmignore or track it with `siltpm snap lfs track`", slash, info.Size()/(1<<20), vcsMaxFileSize/(1<<20))
 		}
 		var mode uint32
 		if perm := info.Mode().Perm(); perm&0111 != 0 {
@@ -717,6 +720,9 @@ func vcsCreateSnapshot(root, branch, taskID, agent, message string) (vcsSnapshot
 }
 
 func vcsCreateSnapshotLocked(root, branch, taskID, agent, message string, out *vcsSnapshot) error {
+	if len(message) > 1000 {
+		return fail(2, "snapshot message exceeds 1000 bytes (got %d)", len(message))
+	}
 	if err := noPendingMerge(root); err != nil {
 		return err
 	}

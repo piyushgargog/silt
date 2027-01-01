@@ -180,6 +180,8 @@ func vcsCopyObjectsDepth(srcRoot, dstRoot, srcTip string, sparse []string, maxDe
 	seenSnaps := map[string]bool{}
 	queue := []item{{id: srcTip, depth: 1}}
 	snapsCopied, blobsCopied := 0, 0
+	var totalBytes int64
+	const vcsMaxTransferBytes = int64(2 << 30) // 2 GiB cumulative pull cap
 	var tipSnap vcsSnapshot
 	var shallowBounds []string
 	for len(queue) > 0 {
@@ -231,6 +233,10 @@ func vcsCopyObjectsDepth(srcRoot, dstRoot, srcTip string, sparse []string, maxDe
 			}
 			if err = vcsVerifyBlobDigest(raw, h); err != nil {
 				return vcsSnapshot{}, snapsCopied, blobsCopied, err
+			}
+			totalBytes += int64(len(raw))
+			if totalBytes > vcsMaxTransferBytes {
+				return vcsSnapshot{}, snapsCopied, blobsCopied, fail(7, "remote copy exceeds %d MiB transfer limit", vcsMaxTransferBytes/(1<<20))
 			}
 			if err = vcsWriteAtomic(dstBlob, raw, 0600); err != nil {
 				return vcsSnapshot{}, snapsCopied, blobsCopied, err

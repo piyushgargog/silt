@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Project struct {
@@ -160,6 +161,9 @@ func (p *Project) validate() error {
 		}
 		if !valid(t.Hours) || t.Hours < 0 || len(t.Sprint) > 120 {
 			return fmt.Errorf("invalid estimate or sprint")
+		}
+		if utf8.RuneCountInString(t.Title) > 256 {
+			return fmt.Errorf("task title exceeds 256 characters")
 		}
 		for _, ref := range t.Links {
 			if uuid.Validate(ref.Project) != nil || uuid.Validate(ref.Task) != nil || ref.Project == p.ID {

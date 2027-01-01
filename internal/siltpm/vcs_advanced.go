@@ -1481,10 +1481,13 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
+		if strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
+			return fail(2, "submodule URL and path must not start with '-'")
+		}
 		if yes, _ := c.Flags().GetBool("yes"); !yes {
 			return fail(5, "pass --yes to add submodule %s at %s", args[0], args[1])
 		}
-		out, err := gitExec(p.Root, 120*time.Second, "submodule", "add", args[0], args[1])
+		out, err := gitExec(p.Root, 120*time.Second, "submodule", "add", "--", args[0], args[1])
 		if err != nil {
 			return err
 		}

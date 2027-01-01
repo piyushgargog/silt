@@ -163,7 +163,8 @@ siltpm snap worktree remove ../wt-feat --yes
 # Shallow pull (latest N snapshots; recorded in shallow.json so fsck stays green)
 siltpm snap pull origin main --depth 1
 
-# Opt-in hooks (disabled by default; enable requires --yes)
+# Opt-in hooks (trust + script SHA-256 digests stored outside repo in SILTPM_HOME/trusted-hooks.json)
+# A cloned .siltpm/hooks/enabled marker is ignored; editing a trusted hook invalidates trust.
 siltpm snap hooks init
 siltpm snap hooks enable --yes
 siltpm snap hooks list | disable
