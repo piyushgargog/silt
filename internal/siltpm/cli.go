@@ -20,6 +20,10 @@ func newLocalProject(name string) *Project {
 }
 
 func Main(args []string) int {
+	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
+		fmt.Printf("siltpm version %s\n", version)
+		return 0
+	}
 	a := &App{machine: slices.Contains(args, "--json")}
 	if code, handled := a.tryVCSFastPath(args); handled {
 		return code

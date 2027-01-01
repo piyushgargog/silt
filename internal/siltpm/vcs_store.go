@@ -757,7 +757,7 @@ func vcsListSnapshots(root, branch, taskID string, limit int) ([]vcsSnapshot, er
 }
 
 // vcsListAncestry walks the immutable parent DAG starting at a lane's tip,
-// hiding unreferenced pre-amend and pre-squash objects from the default log.
+// stopping early on linear lanes once limit snapshots are collected.
 func vcsListAncestry(root, branch, taskID string, limit int) ([]vcsSnapshot, error) {
 	tip := vcsBranchTip(root, branch)
 	if tip == "" {
@@ -780,7 +780,12 @@ func vcsListAncestry(root, branch, taskID string, limit int) ([]vcsSnapshot, err
 		if taskID == "" || strings.EqualFold(s.Task, taskID) {
 			all = append(all, s)
 		}
-		queue = append(queue, s.allParents()...)
+		parents := s.allParents()
+		// Fast early exit on strictly linear history when limit is satisfied.
+		if limit > 0 && taskID == "" && len(all) >= limit && len(queue) == 0 && len(parents) <= 1 {
+			break
+		}
+		queue = append(queue, parents...)
 	}
 	slices.SortFunc(all, func(a, b vcsSnapshot) int { return strings.Compare(b.At, a.At) })
 	if limit > 0 && len(all) > limit {

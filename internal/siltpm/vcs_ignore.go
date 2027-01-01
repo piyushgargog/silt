@@ -179,18 +179,20 @@ func computeLCSDiff(a, b []string) []diffOp {
 			ops = append(ops, diffOp{'+', s})
 		}
 	} else {
-		dp := make([][]int, n+1)
-		for i := range dp {
-			dp[i] = make([]int, m+1)
-		}
+		// Contiguous flat int32 DP table: 1 allocation and half the RAM of [][]int.
+		stride := m + 1
+		dp := make([]int32, (n+1)*stride)
 		for i := n - 1; i >= 0; i-- {
+			row := i * stride
+			nextRow := row + stride
+			ai := am[i]
 			for j := m - 1; j >= 0; j-- {
-				if am[i] == bm[j] {
-					dp[i][j] = dp[i+1][j+1] + 1
-				} else if dp[i+1][j] >= dp[i][j+1] {
-					dp[i][j] = dp[i+1][j]
+				if ai == bm[j] {
+					dp[row+j] = dp[nextRow+j+1] + 1
+				} else if dp[nextRow+j] >= dp[row+j+1] {
+					dp[row+j] = dp[nextRow+j]
 				} else {
-					dp[i][j] = dp[i][j+1]
+					dp[row+j] = dp[row+j+1]
 				}
 			}
 		}
@@ -200,7 +202,7 @@ func computeLCSDiff(a, b []string) []diffOp {
 				ops = append(ops, diffOp{' ', am[i]})
 				i++
 				j++
-			} else if dp[i+1][j] >= dp[i][j+1] {
+			} else if dp[(i+1)*stride+j] >= dp[i*stride+j+1] {
 				ops = append(ops, diffOp{'-', am[i]})
 				i++
 			} else {

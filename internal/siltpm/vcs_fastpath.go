@@ -340,6 +340,26 @@ func (a *App) tryVCSFastPath(args []string) (int, bool) {
 		}
 		_ = a.out(map[string]any{"current": cur, "branches": branches}, "%s", strings.Join(lines, "\n"))
 		return 0, true
+
+	case "diff":
+		if len(rest) > 2 {
+			return 0, false
+		}
+		for _, arg := range rest {
+			if strings.HasPrefix(arg, "-") {
+				return 0, false
+			}
+		}
+		d, err := vcsResolvePatch(root, rest)
+		if err != nil {
+			return a.fastErr(err), true
+		}
+		if d.Patch == "" {
+			_ = a.out(d, "No differences")
+		} else {
+			_ = a.out(d, "%s", strings.TrimRight(d.Patch, "\n"))
+		}
+		return 0, true
 	}
 	return 0, false
 }

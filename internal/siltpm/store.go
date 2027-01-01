@@ -63,7 +63,12 @@ func (a *App) open() error {
 	if v > 1 {
 		return fmt.Errorf("newer database schema %d", v)
 	}
-	_, e = a.db.Exec(`PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
+	if v == 1 {
+		// Fast path: skip DDL and WAL write-transaction on every CLI invocation.
+		_, e = a.db.Exec(`PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;`)
+		return e
+	}
+	_, e = a.db.Exec(`PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;
  CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY,name TEXT COLLATE NOCASE UNIQUE NOT NULL,root TEXT COLLATE NOCASE,rev INTEGER NOT NULL,body TEXT NOT NULL);
  CREATE UNIQUE INDEX IF NOT EXISTS project_folder ON projects(root) WHERE root<>'';
  CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,project TEXT REFERENCES projects(id),at TEXT,summary TEXT);

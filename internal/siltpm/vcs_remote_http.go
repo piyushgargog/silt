@@ -94,9 +94,18 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 		if cur == tipID {
 			tipSnap = snap
 		}
+		uploaded := map[string]bool{}
 		for _, hash := range snap.Tree {
 			if _, e := hex.DecodeString(hash); len(hash) != 64 || e != nil {
 				return tipSnap, snaps, blobs, fail(7, "invalid blob ID")
+			}
+			if uploaded[hash] {
+				continue
+			}
+			// Skip uploading blobs the remote already stores (HEAD probe saves bandwidth).
+			if hc, _, herr := h.vcsDo("HEAD", h.vcsURL(projectID, "blobs/"+hash), "", nil); herr == nil && hc == 200 {
+				uploaded[hash] = true
+				continue
 			}
 			raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:]))
 			if err != nil {
@@ -109,9 +118,10 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 			if sc != 204 {
 				return vcsSnapshot{}, snaps, blobs, fail(5, "blob upload failed (%d)", sc)
 			}
+			uploaded[hash] = true
 			blobs++
 		}
-		snapRaw, _ := json.MarshalIndent(snap, "", "  ")
+		snapRaw, _ := json.Marshal(snap)
 		sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "snapshots/"+snap.ID), "application/json", snapRaw)
 		if err != nil {
 			return vcsSnapshot{}, snaps, blobs, err

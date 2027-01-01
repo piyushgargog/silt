@@ -72,6 +72,20 @@ func (s Server) vcsBlob(w http.ResponseWriter, r *http.Request, id, hash, role s
 		return
 	}
 	ctx := r.Context()
+	if r.Method == http.MethodHead {
+		var exists int
+		err := s.DB.QueryRowContext(ctx, "SELECT 1 FROM vcs_blobs WHERE project=$1 AND hash=$2", id, hash).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			w.WriteHeader(404)
+			return
+		}
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		w.WriteHeader(200)
+		return
+	}
 	if r.Method == http.MethodGet {
 		var encoded string
 		err := s.DB.QueryRowContext(ctx, "SELECT body FROM vcs_blobs WHERE project=$1 AND hash=$2", id, hash).Scan(&encoded)
