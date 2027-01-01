@@ -235,6 +235,13 @@ func vcsWriteBlobHashed(root, h string, data []byte) error {
 		return cerr
 	}
 	err := vcsWriteAtomic(dst, buf.Bytes(), 0600)
+	if err != nil {
+		// Content-addressed blobs are immutable: on Windows, concurrent workers
+		// writing duplicate files (same SHA-256) can race on os.Rename.
+		if _, serr := os.Stat(dst); serr == nil {
+			err = nil
+		}
+	}
 	buf.Reset()
 	vcsBufPool.Put(buf)
 	return err

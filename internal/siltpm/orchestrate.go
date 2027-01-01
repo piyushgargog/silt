@@ -96,7 +96,7 @@ func (a *App) orchestrationCommands(root *cobra.Command) {
 	f.Int("attempts", 3, "Lifetime attempts per task")
 	f.Duration("timeout", 3*time.Minute, "Deadline per attempt")
 	f.StringArray("route", nil, "TASK=adapter, or TASK=- to clear")
-	cmd := a.projectCommand(root, "orchestrate [TASK...]", "Preview or dispatch ready tasks in dependency order (pass --portfolio for cross-project)", cobra.ArbitraryArgs, func(p *Project, c *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "orchestrate [TASK...]", Short: "Preview or dispatch ready tasks in dependency order (pass --portfolio for cross-project)", Args: cobra.ArbitraryArgs, RunE: func(c *cobra.Command, args []string) error {
 		portfolioMode, _ := c.Flags().GetBool("portfolio")
 		apply, _ := c.Flags().GetBool("apply")
 		contextFlag, _ := c.Flags().GetBool("with-context")
@@ -113,6 +113,10 @@ func (a *App) orchestrationCommands(root *cobra.Command) {
 				return e
 			}
 			return a.out(rep, "Portfolio dispatch: %d runs · %d project(s) · remaining budget %d", rep.TotalRuns, len(rep.Projects), rep.RemainingBudget)
+		}
+		p, e := a.resolve()
+		if e != nil {
+			return e
 		}
 		selected := map[string]bool{}
 		for _, id := range args {
@@ -144,11 +148,12 @@ func (a *App) orchestrationCommands(root *cobra.Command) {
 			return e
 		}
 		return a.out(result, "%d runs · ready %v · completed %v · review/running %v · blocked %v · exhausted %v · recovered %v", len(result.Runs), result.Ready, result.Completed, result.Pending, result.Blocked, result.Exhausted, result.Recovered)
-	})
+	}}
 	cmd.Flags().Bool("apply", false, "Start or resume dispatch under the current policy")
 	cmd.Flags().Bool("with-context", false, "Send nonprivate project context")
 	cmd.Flags().Int("budget", 32, "Maximum new attempts in this invocation")
 	cmd.Flags().Bool("portfolio", false, "Dispatch across all active unpaused projects under one shared run budget")
+	root.AddCommand(cmd)
 }
 
 type portfolioDispatchReport struct {

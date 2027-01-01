@@ -373,7 +373,7 @@ func vcsPackObjects(root string, verify, prune bool) (map[string]any, error) {
 	if err := vcsWriteAtomic(packPath, packBuf.Bytes(), 0600); err != nil {
 		return nil, err
 	}
-	idxBytes, _ := json.MarshalIndent(idx, "", "  ")
+	idxBytes, _ := json.Marshal(idx)
 	if err := vcsWriteAtomic(idxPath, idxBytes, 0600); err != nil {
 		return nil, err
 	}

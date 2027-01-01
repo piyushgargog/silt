@@ -252,7 +252,7 @@ func (a *App) portfolioCommands(root *cobra.Command) {
 	report.Flags().Float64("capacity", 40, "Available hours per person in the selected period")
 	report.Flags().String("sprint", "", "Limit workload to a sprint")
 	root.AddCommand(report)
-	a.projectCommand(root, "inbox PERSON", "Show open assignments and shared mentions across projects", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	root.AddCommand(&cobra.Command{Use: "inbox PERSON", Short: "Show open assignments and shared mentions across projects", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
 		ps, e := a.projects()
 		if e != nil {
 			return e
@@ -278,5 +278,5 @@ func (a *App) portfolioCommands(root *cobra.Command) {
 			}
 		}
 		return a.out(lines, "%s", strings.Join(lines, "\n"))
-	})
+	}})
 }
