@@ -199,14 +199,45 @@ func (a *App) vcsCommands(root *cobra.Command) {
 	})
 	patchCmd.Flags().String("out", "", "Write unified patch to a file")
 
-	a.projectCommand(grp, "branch [NAME]", "List agent lanes or create/switch to a new lane from current tip", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	branchCmd := a.projectCommand(grp, "branch [NAME]", "List agent lanes, create/switch a new lane, or delete with -d", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
+		del, _ := c.Flags().GetBool("delete")
+		forceDel, _ := c.Flags().GetBool("force")
 		cur, _ := vcsHead(p.Root)
+		if del || forceDel {
+			if len(args) != 1 {
+				return fail(2, "supply a lane name to delete")
+			}
+			target := args[0]
+			refPath, err := vcsRefPath(p.Root, target)
+			if err != nil {
+				return err
+			}
+			if target == cur {
+				return fail(4, "cannot delete the active lane %q; switch away first", target)
+			}
+			if target == "main" && !forceDel {
+				return fail(4, "refusing to delete lane %q (pass -D to force)", target)
+			}
+			tip := vcsBranchTip(p.Root, target)
+			if tip == "" {
+				return fail(3, "lane %q not found", target)
+			}
+			headTip := vcsBranchTip(p.Root, cur)
+			if !forceDel && headTip != "" && !vcsIsAncestor(p.Root, tip, headTip) {
+				return fail(4, "lane %q is not merged into %q (pass -D to force delete)", target, cur)
+			}
+			if err := os.Remove(refPath); err != nil {
+				return err
+			}
+			vcsAppendOp(p.Root, vcsOp{Action: "branch-delete", Branch: target, SnapID: tip})
+			return a.out(map[string]any{"deleted": target, "tip": tip}, "Deleted lane %s (was %s)", target, tip)
+		}
 		if len(args) == 0 {
 			branches, err := vcsListBranches(p.Root)
 			if err != nil {
@@ -244,6 +275,8 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		vcsAppendOp(p.Root, vcsOp{Action: "branch", Branch: name, SnapID: vcsBranchTip(p.Root, name)})
 		return a.out(name, "Switched to lane %s", name)
 	})
+	branchCmd.Flags().BoolP("delete", "d", false, "Delete a merged lane ref")
+	branchCmd.Flags().BoolP("force", "D", false, "Force delete a lane ref even if unmerged")
 
 	switchCmd := a.projectCommand(grp, "switch NAME", "Switch to another lane (auto-snapshots dirty tree first)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
@@ -374,47 +407,57 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
-		snaps, err := vcsListSnapshots(p.Root, "", "", 0)
-		if err != nil {
-			return err
-		}
-		live := map[string]bool{}
-		for _, s := range snaps {
-			for _, h := range s.Tree {
-				live[h] = true
-			}
-		}
-		objRoot := filepath.Join(vcsDir(p.Root), "objects")
 		dry, _ := c.Flags().GetBool("dry-run")
 		removed := 0
 		var bytesFreed int64
-		_ = filepath.WalkDir(objRoot, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(objRoot, path)
+		liveCount := 0
+		err := vcsWithLock(p.Root, func() error {
+			snaps, err := vcsListSnapshots(p.Root, "", "", 0)
 			if err != nil {
+				return err
+			}
+			live := map[string]bool{}
+			for _, s := range snaps {
+				for _, h := range s.Tree {
+					live[h] = true
+				}
+			}
+			liveCount = len(live)
+			objRoot := filepath.Join(vcsDir(p.Root), "objects")
+			_ = filepath.WalkDir(objRoot, func(path string, d fs.DirEntry, err error) error {
+				if err != nil || d.IsDir() {
+					return nil
+				}
+				rel, err := filepath.Rel(objRoot, path)
+				if err != nil {
+					return nil
+				}
+				h := strings.ReplaceAll(filepath.ToSlash(rel), "/", "")
+				if len(h) != 64 || live[h] {
+					return nil
+				}
+				if info, err := d.Info(); err == nil {
+					bytesFreed += info.Size()
+				}
+				removed++
+				if !dry {
+					_ = os.Remove(path)
+				}
 				return nil
-			}
-			h := strings.ReplaceAll(filepath.ToSlash(rel), "/", "")
-			if len(h) != 64 || live[h] {
-				return nil
-			}
-			if info, err := d.Info(); err == nil {
-				bytesFreed += info.Size()
-			}
-			removed++
-			if !dry {
-				_ = os.Remove(path)
+			})
+			if !dry && removed > 0 {
+				vcsAppendOp(p.Root, vcsOp{Action: "gc", Details: fmt.Sprintf("removed=%d bytes=%d", removed, bytesFreed)})
 			}
 			return nil
 		})
-		res := map[string]any{"live_blobs": len(live), "removed_blobs": removed, "bytes_freed": bytesFreed, "dry_run": dry}
-		if dry {
-			return a.out(res, "GC preview: %d unreferenced blob(s) (%d bytes), %d live", removed, bytesFreed, len(live))
+		if err != nil {
+			return err
 		}
-		vcsAppendOp(p.Root, vcsOp{Action: "gc", Details: fmt.Sprintf("removed=%d bytes=%d", removed, bytesFreed)})
-		return a.out(res, "GC complete: removed %d blob(s) (%d bytes freed), %d live", removed, bytesFreed, len(live))
+		res := map[string]any{"live_blobs": liveCount, "removed_blobs": removed, "bytes_freed": bytesFreed, "dry_run": dry}
+		if dry {
+			return a.out(res, "GC preview: %d unreferenced blob(s) (%d bytes), %d live", removed, bytesFreed, liveCount)
+		}
+		return a.out(res, "GC complete: removed %d blob(s) (%d bytes freed), %d live", removed, bytesFreed, liveCount)
 	})
 	gcCmd.Flags().Bool("dry-run", false, "Report removable blobs without deleting them")
 

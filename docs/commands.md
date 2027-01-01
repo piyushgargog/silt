@@ -147,5 +147,11 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 ## Diagnostics & shell completion
 
 - `siltpm doctor` — check SQLite integrity, pending outbox, installed adapters, `git`, and Docker sandbox readiness.
+- `siltpm delegate TASK --lane [--files ...]` — run an agent proposal in an isolated `agent/TASK` VCS lane and merge via 3-way LCA on `approve`.
+- `siltpm snap log [--all] [--branch B] [--task T]` — list lane ancestry by default (or every immutable object with `--all`).
+- `siltpm snap branch -d|-D LANE` — delete a merged lane ref (`-D` forces unmerged delete).
+- `siltpm snap pull REMOTE [LANE] --sparse P1,P2 | --full` / `siltpm snap sparse` — Scion-style selective blob fetch & checkout.
+- `siltpm snap remote diff REMOTE FROM TO [--prefix P]` — server-side diff on `siltpmd` without downloading blobs.
+- `siltpm snap git-status` / `siltpm snap from-git [REF] [--task T]` — inspect colocated Git alignment or import a Git commit tree (with POSIX modes).
 - `siltpm completion powershell|bash|zsh|fish` — generate shell completion scripts (does not open SQLite).
 - `siltpm --version` — print build version.

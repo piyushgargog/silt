@@ -144,6 +144,107 @@ func vcsWriteBlob(root string, data []byte) (string, error) {
 	return h, vcsWriteAtomic(dst, buf.Bytes(), 0600)
 }
 
+// vcsVerifyBlobDigest verifies that the uncompressed bytes of raw match the
+// expected 64-char SHA-256 digest using streaming I/O (bounded memory).
+func vcsVerifyBlobDigest(raw []byte, expectedHash string) error {
+	if len(expectedHash) != 64 {
+		return fmt.Errorf("invalid blob hash %q", expectedHash)
+	}
+	hasher := sha256.New()
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return fail(7, "invalid gzip blob %s: %v", expectedHash[:12], err)
+		}
+		n, err := io.Copy(hasher, io.LimitReader(zr, vcsMaxFileSize+1))
+		_ = zr.Close()
+		if err != nil {
+			return fail(7, "corrupt gzip blob %s: %v", expectedHash[:12], err)
+		}
+		if n > vcsMaxFileSize {
+			return fail(7, "blob %s exceeds %d byte limit", expectedHash[:12], vcsMaxFileSize)
+		}
+	} else {
+		_, _ = hasher.Write(raw)
+	}
+	actual := hex.EncodeToString(hasher.Sum(nil))
+	if actual != expectedHash {
+		return fail(7, "blob digest mismatch for %s (got %s)", expectedHash[:12], actual[:12])
+	}
+	return nil
+}
+
+// Sparse checkout filter helpers (Scion-style selective materialization).
+func vcsSparseFile(root string) string {
+	return filepath.Join(vcsDir(root), "sparse.json")
+}
+
+func vcsLoadSparse(root string) []string {
+	data, err := os.ReadFile(vcsSparseFile(root))
+	if err != nil {
+		return nil
+	}
+	var prefixes []string
+	if json.Unmarshal(data, &prefixes) != nil {
+		return nil
+	}
+	return prefixes
+}
+
+func vcsSaveSparse(root string, prefixes []string) error {
+	var clean []string
+	for _, p := range prefixes {
+		s := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(p)), "./")
+		s = strings.TrimPrefix(s, "/")
+		if s == "" || s == "." {
+			continue
+		}
+		if !slices.Contains(clean, s) {
+			clean = append(clean, s)
+		}
+	}
+	slices.Sort(clean)
+	if len(clean) == 0 {
+		err := os.Remove(vcsSparseFile(root))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	data, err := json.MarshalIndent(clean, "", "  ")
+	if err != nil {
+		return err
+	}
+	return vcsWriteAtomic(vcsSparseFile(root), data, 0600)
+}
+
+func vcsMatchesSparse(rel string, prefixes []string) bool {
+	if len(prefixes) == 0 {
+		return true
+	}
+	slash := filepath.ToSlash(rel)
+	for _, p := range prefixes {
+		norm := strings.TrimSuffix(p, "/")
+		if slash == norm || strings.HasPrefix(slash, norm+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func vcsFilterTreeSparse(tree map[string]string, prefixes []string) map[string]string {
+	if len(prefixes) == 0 {
+		return tree
+	}
+	out := make(map[string]string, len(tree))
+	for rel, h := range tree {
+		if vcsMatchesSparse(rel, prefixes) {
+			out[rel] = h
+		}
+	}
+	return out
+}
+
 // vcsReadBlob transparently reads both gzip-compressed and legacy raw blobs.
 func vcsReadBlob(root, h string) ([]byte, error) {
 	if len(h) != 64 {

@@ -64,11 +64,14 @@ Find them anytime with `siltpm snap log --task T1`. By default `siltpm snap log`
 ## History shaping (big milestone style)
 
 ```powershell
-# Update current lane tip in place (keeps parents, task, agent)
+# Update current lane tip in place (auto-rebases descendant lanes)
 siltpm snap amend "refined auth handler"
 
-# Collapse the last 4 linear snapshots into one milestone snapshot
+# Collapse the last 4 linear snapshots into one milestone (auto-rebases descendant lanes)
 siltpm snap squash 4 "Implement auth flow"
+
+# Delete a merged lane (or -D to force delete an unmerged lane)
+siltpm snap branch -d agent/T1
 
 # Bridge directly into one clean Git commit with a Silt-Snapshot trailer
 siltpm snap to-git "Implement auth flow"
@@ -88,9 +91,9 @@ Pass `--no-add` to `siltpm snap to-git` or `siltpm snap publish` if you want to 
 - `siltpm snap restore SNAP_ID --yes` restores the full tree (always saving a safety snapshot first).
 - `siltpm snap restore SNAP_ID --file path/to/file --yes` restores only the selected file(s).
 
-## Remotes (push & pull)
+## Remotes, sparse pull & server-side diff
 
-Use any local path, shared drive, or synced folder as an incremental remote:
+Use any local path, shared drive, or self-hosted HTTPS `siltpmd` server as an incremental remote:
 
 ```powershell
 siltpm snap remote add origin D:\Backups\silt-vcs
@@ -99,16 +102,24 @@ siltpm snap remote add origin https://silt.example.org
 siltpm snap remote list
 siltpm snap push origin main
 siltpm snap pull origin main
+
+# Scion-style sparse pull (fetch & materialize only matching path prefixes)
+siltpm snap pull origin main --sparse src/auth/,docs/
+siltpm snap sparse                  # show active sparse prefixes
+siltpm snap pull origin main --full # clear sparse filter and fetch full tree
+
+# Server-side diff on siltpmd (zero blob downloads)
+siltpm snap remote diff origin s1234567890 sabcdef1234 --prefix src/
 ```
 
-Both `push` and `pull` transfer only missing snapshots/blobs and enforce fast-forward checks (non-fast-forward updates fail with exit `4` unless `--force` is passed). Pass `--no-apply` to `pull` to fetch without modifying working tree files.
+Both `push` and `pull` transfer only missing snapshots/blobs, verify uncompressed SHA-256 digests on upload and download, and enforce fast-forward checks (non-fast-forward updates fail with exit `4` unless `--force` is passed). Pass `--no-apply` to `pull` to fetch without modifying working tree files.
 
 ## Integrity & cleanup
 
 ```powershell
 siltpm snap fsck             # verify every snapshot parent link and blob SHA-256
-siltpm snap gc --dry-run     # preview unreferenced orphan blobs
-siltpm snap gc               # delete unreferenced orphan blobs
+siltpm snap gc --dry-run     # preview unreferenced orphan blobs (locked)
+siltpm snap gc               # delete unreferenced orphan blobs (locked)
 siltpm snap oplog            # inspect all VCS operations
 ```
 
@@ -116,6 +127,6 @@ siltpm snap oplog            # inspect all VCS operations
 
 For public repos and team collaboration, run **Silt VCS and Git side by side**:
 
-1. Use `siltpm` + `siltpm snap` for tasks, agent lanes, rapid experiments, and instant undo.
-2. When a milestone is ready and tests pass, run `siltpm snap to-git "Milestone message"` (or export via `siltpm snap patch` and apply to Git).
-3. Push clean milestone commits to GitHub as usual.
+1. Inspect alignment with `siltpm snap git-status` or import any Git commit (with POSIX modes) into Silt using `siltpm snap from-git [REF] [--task T1]`.
+2. Use `siltpm` + `siltpm snap` for tasks, agent lanes (`delegate T1 --lane`), rapid experiments, and instant undo.
+3. When a milestone is ready and tests pass, run `siltpm snap publish "Milestone message"` (or `snap to-git` / `snap patch`).
