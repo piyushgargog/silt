@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +117,7 @@ func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 	return tipSnap, snaps, blobs, nil
 }
 
-func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSnapshot, int, int, error) {
+func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool, sparse []string) (vcsSnapshot, int, int, error) {
 	if err := vcsInit(root); err != nil {
 		return vcsSnapshot{}, 0, 0, err
 	}
@@ -169,7 +170,10 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 		if cur == ref.SnapID {
 			tipSnap = snap
 		}
-		for _, hash := range snap.Tree {
+		for rel, hash := range snap.Tree {
+			if !vcsMatchesSparse(rel, sparse) {
+				continue
+			}
 			dstBlob := filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:])
 			if _, err := os.Stat(dstBlob); err == nil {
 				continue
@@ -180,6 +184,9 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 			}
 			if bc != 200 {
 				return tipSnap, snaps, blobs, fail(5, "blob fetch %s failed (%d)", hash[:12], bc)
+			}
+			if err = vcsVerifyBlobDigest(braw, hash); err != nil {
+				return tipSnap, snaps, blobs, err
 			}
 			if err = vcsWriteAtomic(dstBlob, braw, 0600); err != nil {
 				return tipSnap, snaps, blobs, err
@@ -201,4 +208,29 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 	}
 	_ = strings.TrimSpace
 	return tipSnap, snaps, blobs, nil
+}
+
+// vcsDiffHTTP queries siltpmd for a server-side tree diff without downloading blobs.
+func vcsDiffHTTP(projectID, fromID, toID, prefix string, h endpoint) (vcsDiffResult, error) {
+	q := url.Values{}
+	q.Set("from", fromID)
+	q.Set("to", toID)
+	if prefix != "" {
+		q.Set("prefix", prefix)
+	}
+	sc, body, err := h.vcsDo("GET", h.vcsURL(projectID, "diff?"+q.Encode()), "", nil)
+	if err != nil {
+		return vcsDiffResult{}, err
+	}
+	if sc == 404 {
+		return vcsDiffResult{}, fail(3, "snapshot not found on remote")
+	}
+	if sc != 200 {
+		return vcsDiffResult{}, fail(5, "remote diff failed (%d)", sc)
+	}
+	var res vcsDiffResult
+	if err = json.Unmarshal(body, &res); err != nil {
+		return vcsDiffResult{}, err
+	}
+	return res, nil
 }

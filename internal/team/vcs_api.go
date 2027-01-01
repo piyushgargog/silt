@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -43,9 +44,16 @@ func (s Server) vcsRoute(w http.ResponseWriter, r *http.Request, id, role string
 	case strings.HasPrefix(rest, "blobs/"):
 		s.vcsBlob(w, r, id, strings.TrimPrefix(rest, "blobs/"), role)
 	case strings.HasPrefix(rest, "snapshots/"):
-		s.vcsSnap(w, r, id, strings.TrimPrefix(rest, "snapshots/"), role)
+		tail := strings.TrimPrefix(rest, "snapshots/")
+		if strings.HasSuffix(tail, "/tree") {
+			s.vcsSnapTree(w, r, id, strings.TrimSuffix(tail, "/tree"))
+			return
+		}
+		s.vcsSnap(w, r, id, tail, role)
 	case strings.HasPrefix(rest, "refs/"):
 		s.vcsRef(w, r, id, strings.TrimPrefix(rest, "refs/"), role, hub)
+	case rest == "diff":
+		s.vcsDiff(w, r, id)
 	default:
 		http.NotFound(w, r)
 	}
@@ -94,23 +102,24 @@ func (s Server) vcsBlob(w http.ResponseWriter, r *http.Request, id, hash, role s
 		http.Error(w, "invalid blob size", 400)
 		return
 	}
-	// Verify uncompressed SHA-256 matches the addressed hash.
-	check := raw
+	// Verify uncompressed SHA-256 matches the addressed hash using streaming I/O.
+	hasher := sha256.New()
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
 		zr, err := gzip.NewReader(bytes.NewReader(raw))
 		if err != nil {
 			http.Error(w, "invalid gzip blob", 400)
 			return
 		}
-		check, err = io.ReadAll(io.LimitReader(zr, 50<<20+1))
+		n, err := io.Copy(hasher, io.LimitReader(zr, 50<<20+1))
 		_ = zr.Close()
-		if err != nil {
+		if err != nil || n > 50<<20 {
 			http.Error(w, "invalid gzip blob", 400)
 			return
 		}
+	} else {
+		_, _ = hasher.Write(raw)
 	}
-	sum := sha256.Sum256(check)
-	if hex.EncodeToString(sum[:]) != hash {
+	if hex.EncodeToString(hasher.Sum(nil)) != hash {
 		http.Error(w, "blob digest mismatch", 400)
 		return
 	}
@@ -232,4 +241,125 @@ func (s Server) vcsRef(w http.ResponseWriter, r *http.Request, id, branch, role 
 	hub.publish(id, latestRev)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"branch": branch, "snap_id": req.SnapID})
+}
+
+func matchPrefix(rel, prefix string) bool {
+	if prefix == "" {
+		return true
+	}
+	norm := strings.TrimSuffix(strings.TrimPrefix(prefix, "/"), "/")
+	return rel == norm || strings.HasPrefix(rel, norm+"/")
+}
+
+func (s Server) loadVCSTree(ctx *http.Request, projectID, snapID string) (map[string]string, error) {
+	var body string
+	err := s.DB.QueryRowContext(ctx.Context(), "SELECT body FROM vcs_snapshots WHERE project=$1 AND id=$2", projectID, snapID).Scan(&body)
+	if err != nil {
+		return nil, err
+	}
+	var snap struct {
+		Tree map[string]string `json:"tree"`
+	}
+	if err = json.Unmarshal([]byte(body), &snap); err != nil {
+		return nil, err
+	}
+	if snap.Tree == nil {
+		snap.Tree = map[string]string{}
+	}
+	return snap.Tree, nil
+}
+
+// vcsSnapTree returns only matching file paths and hashes for selective fetch.
+func (s Server) vcsSnapTree(w http.ResponseWriter, r *http.Request, id, snapID string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if snapID == "" || strings.ContainsAny(snapID, "/\\..") {
+		http.Error(w, "invalid snapshot ID", 400)
+		return
+	}
+	tree, err := s.loadVCSTree(r, id, snapID)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "storage error", 500)
+		return
+	}
+	prefix := r.URL.Query().Get("prefix")
+	filtered := map[string]string{}
+	for rel, h := range tree {
+		if matchPrefix(rel, prefix) {
+			filtered[rel] = h
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": snapID, "prefix": prefix, "tree": filtered})
+}
+
+// vcsDiff computes changed paths entirely server-side without transferring blobs.
+func (s Server) vcsDiff(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	fromID := r.URL.Query().Get("from")
+	toID := r.URL.Query().Get("to")
+	prefix := r.URL.Query().Get("prefix")
+	if fromID == "" || toID == "" {
+		http.Error(w, "from and to snapshot IDs required", 400)
+		return
+	}
+	fromTree, err := s.loadVCSTree(r, id, fromID)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "storage error", 500)
+		return
+	}
+	toTree, err := s.loadVCSTree(r, id, toID)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "storage error", 500)
+		return
+	}
+	added, modified, deleted := []string{}, []string{}, []string{}
+	for rel, h := range toTree {
+		if !matchPrefix(rel, prefix) {
+			continue
+		}
+		old, ok := fromTree[rel]
+		if !ok {
+			added = append(added, rel)
+		} else if old != h {
+			modified = append(modified, rel)
+		}
+	}
+	for rel := range fromTree {
+		if !matchPrefix(rel, prefix) {
+			continue
+		}
+		if _, ok := toTree[rel]; !ok {
+			deleted = append(deleted, rel)
+		}
+	}
+	slices.Sort(added)
+	slices.Sort(modified)
+	slices.Sort(deleted)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"from":     fromID,
+		"to":       toID,
+		"prefix":   prefix,
+		"added":    added,
+		"modified": modified,
+		"deleted":  deleted,
+	})
 }

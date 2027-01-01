@@ -125,7 +125,7 @@ func vcsSaveRemotes(root string, m map[string]string) error {
 	return vcsWriteAtomic(vcsRemotesFile(root), data, 0600)
 }
 
-func vcsCopyStore(srcRoot, dstRoot, branch string, force bool) (vcsSnapshot, int, int, error) {
+func vcsCopyStore(srcRoot, dstRoot, branch string, force bool, sparse []string) (vcsSnapshot, int, int, error) {
 	srcTip := vcsBranchTip(srcRoot, branch)
 	if srcTip == "" {
 		return vcsSnapshot{}, 0, 0, fail(3, "lane %q has no snapshots", branch)
@@ -159,9 +159,9 @@ func vcsCopyStore(srcRoot, dstRoot, branch string, force bool) (vcsSnapshot, int
 		if cur == srcTip {
 			tipSnap = snap
 		}
-		// Copy missing blobs atomically.
-		for _, h := range snap.Tree {
-			if len(h) != 64 {
+		// Copy missing blobs atomically with SHA-256 verification.
+		for rel, h := range snap.Tree {
+			if len(h) != 64 || !vcsMatchesSparse(rel, sparse) {
 				continue
 			}
 			dstBlob := filepath.Join(vcsDir(dstRoot), "objects", h[:2], h[2:])
@@ -172,6 +172,9 @@ func vcsCopyStore(srcRoot, dstRoot, branch string, force bool) (vcsSnapshot, int
 			raw, err := os.ReadFile(srcBlob)
 			if err != nil {
 				return vcsSnapshot{}, snapsCopied, blobsCopied, fmt.Errorf("missing source blob %s: %w", h, err)
+			}
+			if err = vcsVerifyBlobDigest(raw, h); err != nil {
+				return vcsSnapshot{}, snapsCopied, blobsCopied, err
 			}
 			if err = vcsWriteAtomic(dstBlob, raw, 0600); err != nil {
 				return vcsSnapshot{}, snapsCopied, blobsCopied, err
@@ -197,13 +200,101 @@ func vcsCopyStore(srcRoot, dstRoot, branch string, force bool) (vcsSnapshot, int
 	return tipSnap, snapsCopied, blobsCopied, nil
 }
 
+// vcsRebaseDescendantsLocked replays any other lane whose ancestry references
+// a snapshot replaced by amend/squash (jj-style automatic descendant rebase).
+func vcsRebaseDescendantsLocked(root, editedBranch string, replaced map[string]bool, newParent string) ([]string, error) {
+	branches, err := vcsListBranches(root)
+	if err != nil {
+		return nil, err
+	}
+	mapping := map[string]string{}
+	for oldID := range replaced {
+		mapping[oldID] = newParent
+	}
+	var rebased []string
+	var replay func(id, targetBranch string) (string, error)
+	replay = func(id, targetBranch string) (string, error) {
+		if id == "" {
+			return "", nil
+		}
+		if mapped, ok := mapping[id]; ok {
+			return mapped, nil
+		}
+		s, err := vcsLoadSnapshot(root, id)
+		if err != nil {
+			return id, nil
+		}
+		parents := s.allParents()
+		changed := false
+		newParents := make([]string, len(parents))
+		for i, pid := range parents {
+			np, err := replay(pid, targetBranch)
+			if err != nil {
+				return "", err
+			}
+			newParents[i] = np
+			if np != pid {
+				changed = true
+			}
+		}
+		if !changed {
+			mapping[id] = id
+			return id, nil
+		}
+		// Persist rewritten snapshot without shifting the active lane tip prematurely.
+		parent := ""
+		if len(newParents) > 0 {
+			parent = newParents[0]
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		rawID := sha256.Sum256([]byte(fmt.Sprintf("rebase|%s|%v|%s|%s|%s|%v", s.Branch, newParents, s.Task, s.Agent, now, s.Tree)))
+		nid := "s" + hex.EncodeToString(rawID[:])[:11]
+		rewritten := vcsSnapshot{
+			ID: nid, Parent: parent, Parents: newParents, Branch: s.Branch,
+			Task: s.Task, Agent: s.Agent, Message: s.Message, At: now, Tree: s.Tree, Modes: s.Modes,
+		}
+		data, err := json.MarshalIndent(rewritten, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		if err = vcsWriteAtomic(filepath.Join(vcsDir(root), "snapshots", nid+".json"), data, 0600); err != nil {
+			return "", err
+		}
+		mapping[id] = nid
+		return nid, nil
+	}
+	for _, br := range branches {
+		if br == editedBranch {
+			continue
+		}
+		tip := vcsBranchTip(root, br)
+		if tip == "" {
+			continue
+		}
+		newTip, err := replay(tip, br)
+		if err != nil {
+			return rebased, err
+		}
+		if newTip != tip {
+			if err = vcsSetBranchTip(root, br, newTip); err != nil {
+				return rebased, err
+			}
+			vcsAppendOp(root, vcsOp{Action: "rebase", Branch: br, SnapID: newTip, Details: fmt.Sprintf("old=%s onto=%s", tip, newParent)})
+			rebased = append(rebased, br)
+		}
+	}
+	slices.Sort(rebased)
+	return rebased, nil
+}
+
 func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
-	// Amend tip snapshot in-place with current working tree.
+	// Amend tip snapshot in-place with current working tree (+ auto-rebase descendant lanes).
 	amendCmd := a.projectCommand(grp, "amend [MESSAGE]", "Update the current lane tip snapshot with latest working tree changes", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
 		var result vcsSnapshot
+		var rebased []string
 		err := vcsWithLock(p.Root, func() error {
 			branch, err := vcsHead(p.Root)
 			if err != nil {
@@ -230,17 +321,24 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 				return err
 			}
 			vcsAppendOp(p.Root, vcsOp{Action: "amend", Branch: branch, SnapID: snap.ID, Details: "replaced=" + oldTip})
+			rebased, err = vcsRebaseDescendantsLocked(p.Root, branch, map[string]bool{oldTip: true}, snap.ID)
+			if err != nil {
+				return err
+			}
 			result = snap
 			return nil
 		})
 		if err != nil {
 			return err
 		}
+		if len(rebased) > 0 {
+			return a.out(map[string]any{"id": result.ID, "branch": result.Branch, "parents": result.allParents(), "message": result.Message, "rebased_lanes": rebased}, "Amended %s  [%s]  %d files  %s (rebased %s)", result.ID, result.Branch, len(result.Tree), result.Message, strings.Join(rebased, ", "))
+		}
 		return a.out(result, "Amended %s  [%s]  %d files  %s", result.ID, result.Branch, len(result.Tree), result.Message)
 	})
 	_ = amendCmd
 
-	// Squash last N linear snapshots into one clean milestone snapshot.
+	// Squash last N linear snapshots into one clean milestone snapshot (+ auto-rebase descendant lanes).
 	a.projectCommand(grp, "squash COUNT [MESSAGE]", "Collapse the last N snapshots on the current lane into one milestone snapshot", cobra.RangeArgs(1, 2), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
@@ -250,6 +348,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 			return fmt.Errorf("COUNT must be an integer between 2 and 500")
 		}
 		var result vcsSnapshot
+		var rebased []string
 		err = vcsWithLock(p.Root, func() error {
 			branch, err := vcsHead(p.Root)
 			if err != nil {
@@ -260,6 +359,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 				return fail(3, "lane %q has no snapshots", branch)
 			}
 			var chain []vcsSnapshot
+			replaced := map[string]bool{}
 			cur := tipID
 			for i := 0; i < n; i++ {
 				if cur == "" {
@@ -274,6 +374,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 					return fail(4, "cannot squash across merge snapshot %s", s.ID)
 				}
 				chain = append(chain, s)
+				replaced[s.ID] = true
 				if len(ps) == 1 {
 					cur = ps[0]
 				} else {
@@ -294,11 +395,18 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 				return err
 			}
 			vcsAppendOp(p.Root, vcsOp{Action: "squash", Branch: branch, SnapID: squashed.ID, Details: fmt.Sprintf("count=%d from=%s", n, tip.ID)})
+			rebased, err = vcsRebaseDescendantsLocked(p.Root, branch, replaced, squashed.ID)
+			if err != nil {
+				return err
+			}
 			result = squashed
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+		if len(rebased) > 0 {
+			return a.out(map[string]any{"id": result.ID, "branch": result.Branch, "parents": result.allParents(), "message": result.Message, "rebased_lanes": rebased}, "Squashed %d snapshots -> %s  [%s]  %s (rebased %s)", n, result.ID, result.Branch, result.Message, strings.Join(rebased, ", "))
 		}
 		return a.out(result, "Squashed %d snapshots -> %s  [%s]  %s", n, result.ID, result.Branch, result.Message)
 	})
@@ -496,7 +604,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 				h.server = strings.TrimRight(remoteDir, "/")
 				tip, sc, bc, err = vcsPushHTTP(p.Root, p.ID, branch, h, force)
 			} else {
-				tip, sc, bc, err = vcsCopyStore(p.Root, remoteDir, branch, force)
+				tip, sc, bc, err = vcsCopyStore(p.Root, remoteDir, branch, force, nil)
 			}
 			if err == nil {
 				vcsAppendOp(p.Root, vcsOp{Action: "push", Branch: branch, SnapID: tip.ID, Details: fmt.Sprintf("remote=%s snaps=%d blobs=%d", remoteName, sc, bc)})
@@ -531,9 +639,26 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		}
 		force, _ := c.Flags().GetBool("force")
 		noApply, _ := c.Flags().GetBool("no-apply")
+		full, _ := c.Flags().GetBool("full")
+		sparseFlags, _ := c.Flags().GetStringSlice("sparse")
 		var tip vcsSnapshot
 		var sc, bc int
+		var activeSparse []string
 		err := vcsWithLock(p.Root, func() error {
+			switch {
+			case full:
+				if err := vcsSaveSparse(p.Root, nil); err != nil {
+					return err
+				}
+				activeSparse = nil
+			case len(sparseFlags) > 0:
+				if err := vcsSaveSparse(p.Root, sparseFlags); err != nil {
+					return err
+				}
+				activeSparse = vcsLoadSparse(p.Root)
+			default:
+				activeSparse = vcsLoadSparse(p.Root)
+			}
 			var err error
 			if strings.HasPrefix(remoteDir, "https://") {
 				h, cerr := configured()
@@ -541,30 +666,100 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 					return cerr
 				}
 				h.server = strings.TrimRight(remoteDir, "/")
-				tip, sc, bc, err = vcsPullHTTP(p.Root, p.ID, branch, h, force)
+				tip, sc, bc, err = vcsPullHTTP(p.Root, p.ID, branch, h, force, activeSparse)
 			} else {
-				tip, sc, bc, err = vcsCopyStore(remoteDir, p.Root, branch, force)
+				tip, sc, bc, err = vcsCopyStore(remoteDir, p.Root, branch, force, activeSparse)
 			}
 			if err != nil {
 				return err
 			}
 			if !noApply {
 				if cur, _ := vcsHead(p.Root); cur == branch {
-					if err = vcsApplyTreeWithModes(p.Root, tip.Tree, tip.Modes); err != nil {
+					treeToApply := vcsFilterTreeSparse(tip.Tree, activeSparse)
+					if err = vcsApplyTreeWithModes(p.Root, treeToApply, tip.Modes); err != nil {
 						return err
 					}
 				}
 			}
-			vcsAppendOp(p.Root, vcsOp{Action: "pull", Branch: branch, SnapID: tip.ID, Details: fmt.Sprintf("remote=%s snaps=%d blobs=%d", remoteName, sc, bc)})
+			vcsAppendOp(p.Root, vcsOp{Action: "pull", Branch: branch, SnapID: tip.ID, Details: fmt.Sprintf("remote=%s snaps=%d blobs=%d sparse=%d", remoteName, sc, bc, len(activeSparse))})
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		return a.out(map[string]any{"remote": remoteName, "branch": branch, "tip": tip.ID, "snapshots": sc, "blobs": bc}, "Pulled %s <- %s (%s): %d snapshot(s), %d blob(s)", branch, remoteName, tip.ID, sc, bc)
+		return a.out(map[string]any{"remote": remoteName, "branch": branch, "tip": tip.ID, "snapshots": sc, "blobs": bc, "sparse": activeSparse}, "Pulled %s <- %s (%s): %d snapshot(s), %d blob(s)", branch, remoteName, tip.ID, sc, bc)
 	})
 	pullCmd.Flags().Bool("force", false, "Allow non-fast-forward pull")
 	pullCmd.Flags().Bool("no-apply", false, "Fetch snapshots without updating working tree files")
+	pullCmd.Flags().StringSlice("sparse", nil, "Scion-style sparse pull: fetch/materialize only matching path prefixes")
+	pullCmd.Flags().Bool("full", false, "Clear any saved sparse filter and pull the full tree")
+
+	sparseCmd := a.projectCommand(grp, "sparse [PREFIX...]", "Inspect or update Scion-style sparse checkout prefixes", cobra.ArbitraryArgs, func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fmt.Errorf("link a project directory first")
+		}
+		clear, _ := c.Flags().GetBool("clear")
+		if clear {
+			if err := vcsSaveSparse(p.Root, nil); err != nil {
+				return err
+			}
+			return a.out(map[string]any{"prefixes": []string{}}, "Sparse filter cleared (full checkout)")
+		}
+		if len(args) > 0 {
+			if err := vcsSaveSparse(p.Root, args); err != nil {
+				return err
+			}
+		}
+		cur := vcsLoadSparse(p.Root)
+		if cur == nil {
+			cur = []string{}
+		}
+		if len(cur) == 0 {
+			return a.out(map[string]any{"prefixes": cur}, "Sparse mode: off (full checkout)")
+		}
+		return a.out(map[string]any{"prefixes": cur}, "Sparse prefixes: %s", strings.Join(cur, ", "))
+	})
+	sparseCmd.Flags().Bool("clear", false, "Clear sparse checkout filter")
+
+	remDiffCmd := a.projectCommand(remGrp, "diff REMOTE FROM TO", "Compute changed paths server-side on an HTTPS siltpmd remote without downloading blobs", cobra.ExactArgs(3), func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fmt.Errorf("link a project directory first")
+		}
+		remoteDir, ok := vcsLoadRemotes(p.Root)[args[0]]
+		if !ok {
+			return fail(3, "unknown remote %q", args[0])
+		}
+		if !strings.HasPrefix(remoteDir, "https://") {
+			return fail(2, "remote diff requires an https:// siltpmd remote")
+		}
+		prefix, _ := c.Flags().GetString("prefix")
+		h, err := configured()
+		if err != nil {
+			return err
+		}
+		h.server = strings.TrimRight(remoteDir, "/")
+		d, err := vcsDiffHTTP(p.ID, args[1], args[2], prefix, h)
+		if err != nil {
+			return err
+		}
+		var lines []string
+		for _, f := range d.Added {
+			lines = append(lines, "  + "+f)
+		}
+		for _, f := range d.Modified {
+			lines = append(lines, "  ~ "+f)
+		}
+		for _, f := range d.Deleted {
+			lines = append(lines, "  - "+f)
+		}
+		if len(lines) == 0 {
+			lines = append(lines, "  clean (no differences)")
+		}
+		return a.out(d, "%s", strings.Join(lines, "\n"))
+	})
+	remDiffCmd.Flags().String("prefix", "", "Limit server-side diff to a path prefix")
+
+	a.vcsGitBackendCommands(grp)
 
 	_ = bytes.Equal
 	_ = fs.ModePerm
