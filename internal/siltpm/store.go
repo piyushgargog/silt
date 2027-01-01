@@ -122,7 +122,20 @@ func (a *App) resolve() (*Project, error) {
 	}
 	return nil, fail(3, "run siltpm init or pass --project NAME")
 }
-func samePath(a, b string) bool { rel, e := filepath.Rel(a, b); return e == nil && rel == "." }
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return p
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+func samePath(a, b string) bool {
+	rel, e := filepath.Rel(canonicalPath(a), canonicalPath(b))
+	return e == nil && rel == "."
+}
 func (a *App) save(p *Project, summary string, r *Run) error {
 	return a.saveBatch(p, summary, []*Run{r})
 }

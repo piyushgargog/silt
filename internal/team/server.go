@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"siltpm/internal/siltpm"
+	"github.com/piyushgargog/silt/internal/siltpm"
 )
 
 type Identity func(context.Context, string) (string, error)
@@ -48,6 +48,9 @@ func (s Server) Init() error {
 	if e == nil {
 		e = s.initOps()
 	}
+	if e == nil {
+		e = s.initVCS()
+	}
 	return e
 }
 func (s Server) Handler() http.Handler {
@@ -60,6 +63,7 @@ func (s Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/projects/{id}/operations", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
 	mux.HandleFunc("/v1/projects/{id}/conflicts", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
 	mux.HandleFunc("/v1/projects/{id}/conflicts/{conflict}/resolve", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
+	mux.HandleFunc("/v1/projects/{id}/vcs/", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
 	return mux
 }
 func (s Server) project(w http.ResponseWriter, r *http.Request, hub *broker) {
@@ -79,6 +83,10 @@ func (s Server) project(w http.ResponseWriter, r *http.Request, hub *broker) {
 	role := s.Roles[id][who]
 	if role == "" {
 		http.Error(w, "not a member", 403)
+		return
+	}
+	if strings.Contains(r.URL.Path, "/vcs/") {
+		s.vcsRoute(w, r, id, role, hub)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/operations") {

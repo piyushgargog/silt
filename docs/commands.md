@@ -78,6 +78,8 @@ siltpm progress reset                   # clear override
 | `siltpm board [--tag TAG]` | Terminal Kanban board (`READY`, `ACTIVE`, `REVIEW`, `BLOCKED`, `DONE`) |
 | `siltpm graph` | Task hierarchy and dependency tree (`<-` upstream, `->` downstream) |
 | `siltpm chart [--days 14]` | Daily completion bar chart (1–90 days) and remaining leaves |
+| `siltpm tui` | Interactive full-screen terminal UI (`j/k`, `tab`/`h`/`l`/`1-5`, `s` start, `d` done, `u` reopen, `r` refresh, `q` quit) |
+| `siltpm watch [--auto-sync]` | Stream live `siltpmd` SSE revision events in the terminal |
 
 Urgency weights: overdue (`+6`), due today (`+5`), due ≤3d (`+3`), due ≤7d (`+1.5`), high priority (`+4`), low priority (`-1`), failed check (`+3.5`), active (`+3`), milestone (`+2`), unblocking downstream tasks (`+2.5` each, capped at 4).
 

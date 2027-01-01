@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"siltpm/internal/siltpm"
+	"github.com/piyushgargog/silt/internal/siltpm"
 )
 
 func (s Server) lease(w http.ResponseWriter, r *http.Request, id, task, who string) {

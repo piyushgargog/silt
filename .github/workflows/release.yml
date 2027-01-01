@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build cross-platform archives and checksums
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          for target in "windows amd64 .exe zip" "linux amd64 '' tar" "darwin arm64 '' tar" "darwin amd64 '' tar" "linux arm64 '' tar"; do
+            set -- $target
+            os=$1; arch=$2; ext=$3; kind=$4
+            ext=${ext//\'/}
+            name="siltpm-${os}-${arch}"
+            dir="stage/${name}"
+            mkdir -p "$dir"
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -o "${dir}/siltpm${ext}" ./cmd/siltpm
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -o "${dir}/siltpmd${ext}" ./cmd/siltpmd
+            cp README.md "${dir}/README.md"
+            if [ "$kind" = "zip" ]; then
+              (cd "$dir" && zip -r "../../dist/${name}.zip" .)
+            else
+              tar -czf "dist/${name}.tar.gz" -C stage "$name"
+            fi
+          done
+          (cd dist && sha256sum *.zip *.tar.gz > SHA256SUMS.txt)
+
+      - name: Upload GitHub Release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

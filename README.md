@@ -21,15 +21,20 @@ flowchart LR
 
 ## Quick start
 
-### Install from source
+### Install
 
-Requires Go (see `go.mod`):
+```powershell
+go install github.com/piyushgargog/silt/cmd/siltpm@latest
+go install github.com/piyushgargog/silt/cmd/siltpmd@latest   # optional team sync server
+```
+
+Or build from source:
 
 ```powershell
 git clone https://github.com/piyushgargog/silt.git
 cd silt
 go install ./cmd/siltpm
-go build -o siltpmd.exe ./cmd/siltpmd   # optional team sync server
+go build -o siltpmd.exe ./cmd/siltpmd
 ```
 
 Or build binaries locally:
@@ -54,6 +59,7 @@ siltpm add "Publish site" --after T1 --milestone
 siltpm ready                  # urgency-ranked actionable tasks
 siltpm board                  # terminal Kanban columns
 siltpm graph                  # dependency tree
+siltpm tui                    # interactive Bubbletea terminal UI
 siltpm start T1
 siltpm snap save "before nav fix" --task T1
 siltpm done T1

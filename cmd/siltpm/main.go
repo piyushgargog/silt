@@ -1,8 +1,8 @@
 package main
 
 import (
+	"github.com/piyushgargog/silt/internal/siltpm"
 	"os"
-	"siltpm/internal/siltpm"
 )
 
 func main() { os.Exit(siltpm.Main(os.Args[1:])) }

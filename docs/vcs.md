@@ -94,6 +94,8 @@ Use any local path, shared drive, or synced folder as an incremental remote:
 
 ```powershell
 siltpm snap remote add origin D:\Backups\silt-vcs
+# Or sync directly against a self-hosted HTTPS siltpmd server:
+siltpm snap remote add origin https://silt.example.org
 siltpm snap remote list
 siltpm snap push origin main
 siltpm snap pull origin main

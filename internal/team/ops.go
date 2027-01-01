@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"siltpm/internal/siltpm"
+	"github.com/piyushgargog/silt/internal/siltpm"
 )
 
 type conflictRecord struct {
