@@ -84,18 +84,21 @@ Inspired by Jujutsu (`jj`), Taskwarrior, Beads (`bd`), and terminal Kanban tools
 
 ## Agent-native snapshot VCS (`siltpm snap`)
 
-A built-in content-addressed snapshot VCS stored inside `.siltpm/vcs/` — designed for AI agents without staging friction, destructive commands, or polluting your Git log. Works with or without a Git repository.
+A built-in content-addressed snapshot VCS stored inside `.siltpm/vcs/` — designed for AI agents without staging friction, destructive commands, or polluting your Git log. Works with or without a Git repository. Blobs are gzip-compressed SHA-256 objects; `.gitignore` and `.siltpmignore` rules are respected automatically, and `delegate` / `approve` auto-capture recovery snapshots.
 
 | Command | Purpose |
 | --- | --- |
-| `siltpm snap save [MSG] [--task T1] [--agent NAME]` | Snapshot working tree into deduplicated SHA-256 blobs (auto-records a task checkpoint if `--task` is given) |
+| `siltpm snap save [MSG] [--task T1] [--agent NAME]` | Snapshot working tree into gzip-compressed SHA-256 blobs (auto-records a task checkpoint if `--task` is given) |
 | `siltpm snap status` | Compare working tree against current lane tip |
 | `siltpm snap log [--branch B] [--task T1]` | List snapshots filtered by lane or task |
-| `siltpm snap diff [FROM] [TO]` | File & line diff between snapshots or tip vs working tree |
+| `siltpm snap diff [FROM] [TO]` | Real LCS unified diff between snapshots or tip vs working tree |
+| `siltpm snap patch [FROM] [TO] [--out FILE]` | Export a Git-compatible unified diff patch |
 | `siltpm snap branch [NAME]` | List lanes or create/switch to a new lane (e.g., `agent/T1`) |
 | `siltpm snap switch NAME [--no-restore]` | Auto-save current dirty state, then switch lanes cleanly |
-| `siltpm snap restore SNAP_ID --yes` | Save a safety snapshot first, then restore exact files |
-| `siltpm snap oplog` | Inspect every VCS operation (save, branch, switch, restore) |
+| `siltpm snap merge LANE [--agent NAME]` | 3-way DAG merge with LCA base; inserts conflict markers on overlaps (exit `4`) |
+| `siltpm snap restore SNAP_ID [--file PATH] --yes` | Save a safety snapshot first, then restore all or selected file(s) |
+| `siltpm snap gc [--dry-run]` | Garbage-collect unreferenced orphan blobs |
+| `siltpm snap oplog` | Inspect every VCS operation (save, branch, switch, merge, restore, gc) |
 
 ## Memory, handoffs, and snapshots
 

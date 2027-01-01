@@ -2,6 +2,7 @@ package siltpm
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 )
@@ -25,12 +25,23 @@ const vcsMaxFileSize = 10 << 20 // 10 MiB per tracked file blob
 type vcsSnapshot struct {
 	ID      string            `json:"id"`
 	Parent  string            `json:"parent,omitempty"`
+	Parents []string          `json:"parents,omitempty"`
 	Branch  string            `json:"branch"`
 	Task    string            `json:"task,omitempty"`
 	Agent   string            `json:"agent,omitempty"`
 	Message string            `json:"message"`
 	At      string            `json:"at"`
 	Tree    map[string]string `json:"tree"` // slash-separated relpath -> sha256 hex
+}
+
+func (s vcsSnapshot) allParents() []string {
+	if len(s.Parents) > 0 {
+		return s.Parents
+	}
+	if s.Parent != "" {
+		return []string{s.Parent}
+	}
+	return nil
 }
 
 type vcsOp struct {
@@ -114,6 +125,7 @@ func vcsAppendOp(root string, op vcsOp) {
 	_, _ = f.Write(append(data, '\n'))
 }
 
+// vcsWriteBlob stores blobs gzip-compressed addressed by the uncompressed SHA-256.
 func vcsWriteBlob(root string, data []byte) (string, error) {
 	sum := sha256.Sum256(data)
 	h := hex.EncodeToString(sum[:])
@@ -125,14 +137,35 @@ func vcsWriteBlob(root string, data []byte) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	return h, os.WriteFile(dst, data, 0600)
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		return "", err
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	return h, os.WriteFile(dst, buf.Bytes(), 0600)
 }
 
+// vcsReadBlob transparently reads both gzip-compressed and legacy raw blobs.
 func vcsReadBlob(root, h string) ([]byte, error) {
 	if len(h) != 64 {
 		return nil, fmt.Errorf("invalid blob hash %q", h)
 	}
-	return os.ReadFile(filepath.Join(vcsDir(root), "objects", h[:2], h[2:]))
+	raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", h[:2], h[2:]))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		return io.ReadAll(io.LimitReader(zr, vcsMaxFileSize+1))
+	}
+	return raw, nil
 }
 
 func vcsShouldSkip(rel string) bool {
@@ -142,7 +175,7 @@ func vcsShouldSkip(rel string) bool {
 		return false
 	}
 	switch parts[0] {
-	case ".git", ".siltpm", ".silt", "node_modules", "dist":
+	case ".git", ".siltpm", ".silt":
 		return true
 	}
 	base := parts[len(parts)-1]
@@ -152,9 +185,10 @@ func vcsShouldSkip(rel string) bool {
 	return false
 }
 
-// vcsScanTree hashes all eligible regular files inside root without modifying disk.
-// When writeBlobs is true, blobs are persisted into .siltpm/vcs/objects/.
+// vcsScanTree hashes all eligible regular files inside root respecting
+// built-in exclusions plus .gitignore and .siltpmignore rules.
 func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
+	ig := loadVCSIgnore(root)
 	tree := map[string]string{}
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -171,10 +205,16 @@ func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
 			}
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if d.IsDir() {
+			if ig.match(slash, true) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		if d.IsDir() {
+		if ig.match(slash, false) {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		info, err := d.Info()
@@ -200,6 +240,41 @@ func vcsScanTree(root string, writeBlobs bool) (map[string]string, error) {
 	return tree, err
 }
 
+func vcsSaveSnapshotObj(root string, branch string, parents []string, taskID, agent, message string, tree map[string]string) (vcsSnapshot, error) {
+	if err := vcsInit(root); err != nil {
+		return vcsSnapshot{}, err
+	}
+	if branch == "" {
+		var err error
+		branch, err = vcsHead(root)
+		if err != nil {
+			return vcsSnapshot{}, err
+		}
+	}
+	parent := ""
+	if len(parents) > 0 {
+		parent = parents[0]
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	rawID := sha256.Sum256([]byte(fmt.Sprintf("%s|%v|%s|%s|%s|%v", branch, parents, taskID, agent, now, tree)))
+	id := "s" + hex.EncodeToString(rawID[:])[:11]
+	snap := vcsSnapshot{
+		ID: id, Parent: parent, Parents: parents, Branch: branch,
+		Task: taskID, Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree,
+	}
+	data, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return vcsSnapshot{}, err
+	}
+	if err = os.WriteFile(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
+		return vcsSnapshot{}, err
+	}
+	if err = vcsSetBranchTip(root, branch, id); err != nil {
+		return vcsSnapshot{}, err
+	}
+	return snap, nil
+}
+
 func vcsCreateSnapshot(root, branch, taskID, agent, message string) (vcsSnapshot, error) {
 	if err := vcsInit(root); err != nil {
 		return vcsSnapshot{}, err
@@ -215,40 +290,41 @@ func vcsCreateSnapshot(root, branch, taskID, agent, message string) (vcsSnapshot
 	if err != nil {
 		return vcsSnapshot{}, err
 	}
-	parent := vcsBranchTip(root, branch)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	rawID := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s|%v", branch, parent, taskID, agent, now, tree)))
-	id := "s" + hex.EncodeToString(rawID[:])[:11]
-	snap := vcsSnapshot{
-		ID: id, Parent: parent, Branch: branch, Task: taskID,
-		Agent: agent, Message: strings.TrimSpace(message), At: now, Tree: tree,
+	var parents []string
+	if tip := vcsBranchTip(root, branch); tip != "" {
+		parents = []string{tip}
 	}
-	data, err := json.MarshalIndent(snap, "", "  ")
+	snap, err := vcsSaveSnapshotObj(root, branch, parents, taskID, agent, message, tree)
 	if err != nil {
 		return vcsSnapshot{}, err
 	}
-	if err = os.WriteFile(filepath.Join(vcsDir(root), "snapshots", id+".json"), data, 0600); err != nil {
-		return vcsSnapshot{}, err
-	}
-	if err = vcsSetBranchTip(root, branch, id); err != nil {
-		return vcsSnapshot{}, err
-	}
-	vcsAppendOp(root, vcsOp{Action: "save", Branch: branch, SnapID: id, Details: snap.Message})
+	vcsAppendOp(root, vcsOp{Action: "save", Branch: branch, SnapID: snap.ID, Details: snap.Message})
 	return snap, nil
+}
+
+// vcsAutoSnapshot quietly captures a recovery point around agent delegation/approval.
+func vcsAutoSnapshot(root, taskID, agent, message string) {
+	if root == "" {
+		return
+	}
+	_, _ = vcsCreateSnapshot(root, "", taskID, agent, message)
 }
 
 func vcsLoadSnapshot(root, id string) (vcsSnapshot, error) {
 	var snap vcsSnapshot
 	id = strings.TrimSpace(id)
-	if id == "" || strings.ContainsAny(id, "/\\..") {
+	if id == "" || strings.Contains(id, "..") || strings.ContainsRune(id, '\\') {
 		return snap, fail(3, "invalid snapshot ID %q", id)
 	}
-	// Accept exact ID or branch tip name.
-	path := filepath.Join(vcsDir(root), "snapshots", id+".json")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if tip := vcsBranchTip(root, id); tip != "" {
-			path = filepath.Join(vcsDir(root), "snapshots", tip+".json")
+	// Resolve branch lane names (including slashes like agent/feat) before snapshot IDs.
+	var path string
+	if tip := vcsBranchTip(root, id); tip != "" {
+		path = filepath.Join(vcsDir(root), "snapshots", tip+".json")
+	} else {
+		if strings.ContainsRune(id, '/') {
+			return snap, fail(3, "lane or snapshot %q not found", id)
 		}
+		path = filepath.Join(vcsDir(root), "snapshots", id+".json")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -258,6 +334,44 @@ func vcsLoadSnapshot(root, id string) (vcsSnapshot, error) {
 		return snap, err
 	}
 	return snap, nil
+}
+
+// vcsFindLCA finds the most recent common ancestor snapshot between two tips.
+func vcsFindLCA(root, aID, bID string) (string, error) {
+	ancA := map[string]bool{}
+	queue := []string{aID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || ancA[cur] {
+			continue
+		}
+		ancA[cur] = true
+		s, err := vcsLoadSnapshot(root, cur)
+		if err != nil {
+			continue
+		}
+		queue = append(queue, s.allParents()...)
+	}
+	visited := map[string]bool{}
+	queue = []string{bID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur == "" || visited[cur] {
+			continue
+		}
+		if ancA[cur] {
+			return cur, nil
+		}
+		visited[cur] = true
+		s, err := vcsLoadSnapshot(root, cur)
+		if err != nil {
+			continue
+		}
+		queue = append(queue, s.allParents()...)
+	}
+	return "", nil
 }
 
 func vcsListSnapshots(root, branch, taskID string, limit int) ([]vcsSnapshot, error) {
@@ -303,7 +417,7 @@ type vcsDiffResult struct {
 	Added    []string `json:"added"`
 	Modified []string `json:"modified"`
 	Deleted  []string `json:"deleted"`
-	Lines    []string `json:"lines,omitempty"`
+	Patch    string   `json:"patch,omitempty"`
 }
 
 func vcsCompareTrees(fromTree, toTree map[string]string) vcsDiffResult {
@@ -327,40 +441,40 @@ func vcsCompareTrees(fromTree, toTree map[string]string) vcsDiffResult {
 	return d
 }
 
-func vcsSimpleLineDiff(path string, before, after []byte) []string {
-	if !utf8.Valid(before) || !utf8.Valid(after) || bytes.IndexByte(before, 0) >= 0 || bytes.IndexByte(after, 0) >= 0 {
-		return []string{"  (binary file changed)"}
+func vcsBuildPatch(root string, fromTree, toTree map[string]string, toLabel string) (vcsDiffResult, error) {
+	d := vcsCompareTrees(fromTree, toTree)
+	paths := append(slices.Clone(d.Added), d.Modified...)
+	paths = append(paths, d.Deleted...)
+	slices.Sort(paths)
+	var patch strings.Builder
+	for _, rel := range paths {
+		var before, after []byte
+		if h, ok := fromTree[rel]; ok {
+			b, err := vcsReadBlob(root, h)
+			if err != nil {
+				return d, err
+			}
+			before = b
+		}
+		if h, ok := toTree[rel]; ok {
+			if toLabel == "working-tree" {
+				b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+				if err != nil {
+					return d, err
+				}
+				after = b
+			} else {
+				b, err := vcsReadBlob(root, h)
+				if err != nil {
+					return d, err
+				}
+				after = b
+			}
+		}
+		patch.WriteString(vcsUnifiedDiff(rel, before, after, true))
 	}
-	bl := strings.Split(strings.ReplaceAll(string(before), "\r\n", "\n"), "\n")
-	al := strings.Split(strings.ReplaceAll(string(after), "\r\n", "\n"), "\n")
-	var out []string
-	maxLen := max(len(bl), len(al))
-	changed := 0
-	for i := range maxLen {
-		var l1, l2 string
-		has1, has2 := i < len(bl), i < len(al)
-		if has1 {
-			l1 = bl[i]
-		}
-		if has2 {
-			l2 = al[i]
-		}
-		if has1 && has2 && l1 == l2 {
-			continue
-		}
-		changed++
-		if changed > 40 {
-			out = append(out, "  ... (diff truncated)")
-			break
-		}
-		if has1 {
-			out = append(out, fmt.Sprintf("- %s:%d: %s", path, i+1, l1))
-		}
-		if has2 {
-			out = append(out, fmt.Sprintf("+ %s:%d: %s", path, i+1, l2))
-		}
-	}
-	return out
+	d.Patch = patch.String()
+	return d, nil
 }
 
 func vcsApplyTree(root string, target map[string]string) error {
@@ -368,14 +482,11 @@ func vcsApplyTree(root string, target map[string]string) error {
 	if err != nil {
 		return err
 	}
-	// Remove tracked files that don't exist in target.
 	for rel := range current {
 		if _, keep := target[rel]; !keep {
-			full := filepath.Join(root, filepath.FromSlash(rel))
-			_ = os.Remove(full)
+			_ = os.Remove(filepath.Join(root, filepath.FromSlash(rel)))
 		}
 	}
-	// Write target files from content-addressed blobs.
 	for rel, h := range target {
 		if current[rel] == h {
 			continue
@@ -415,11 +526,51 @@ func vcsListBranches(root string) ([]string, error) {
 	return out, err
 }
 
+func vcsResolveDiffTrees(root string, args []string) (map[string]string, map[string]string, string, string, error) {
+	branch, _ := vcsHead(root)
+	var fromTree, toTree map[string]string
+	fromLabel, toLabel := "", "working-tree"
+	if len(args) == 0 {
+		tip := vcsBranchTip(root, branch)
+		fromLabel = tip
+		if tip != "" {
+			s, err := vcsLoadSnapshot(root, tip)
+			if err != nil {
+				return nil, nil, "", "", err
+			}
+			fromTree = s.Tree
+		}
+		var err error
+		toTree, err = vcsScanTree(root, false)
+		return fromTree, toTree, fromLabel, toLabel, err
+	}
+	s1, err := vcsLoadSnapshot(root, args[0])
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+	fromLabel = s1.ID
+	fromTree = s1.Tree
+	if len(args) == 2 {
+		s2, err := vcsLoadSnapshot(root, args[1])
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+		toLabel = s2.ID
+		toTree = s2.Tree
+	} else {
+		toTree, err = vcsScanTree(root, false)
+		if err != nil {
+			return nil, nil, "", "", err
+		}
+	}
+	return fromTree, toTree, fromLabel, toLabel, nil
+}
+
 func (a *App) vcsCommands(root *cobra.Command) {
-	grp := &cobra.Command{Use: "snap", Short: "Built-in agent-native snapshot VCS (no staging, safe undo, task-linked lanes)"}
+	grp := &cobra.Command{Use: "snap", Short: "Built-in agent-native snapshot VCS (no staging, 3-way merge, safe undo, task-linked lanes)"}
 	root.AddCommand(grp)
 
-	saveCmd := a.projectCommand(grp, "save [MESSAGE]", "Snapshot the current working tree (auto-deduplicated SHA-256 blobs)", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	saveCmd := a.projectCommand(grp, "save [MESSAGE]", "Snapshot the working tree (gzip-compressed SHA-256 blobs, respects .gitignore/.siltpmignore)", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
@@ -476,12 +627,11 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		d := vcsCompareTrees(baseTree, curTree)
 		d.From = tip
 		d.To = "working-tree"
-		var lines []string
 		tipLabel := tip
 		if tipLabel == "" {
 			tipLabel = "(no snapshots yet)"
 		}
-		lines = append(lines, fmt.Sprintf("Branch: %s  ·  Tip: %s", branch, tipLabel))
+		lines := []string{fmt.Sprintf("Branch: %s  ·  Tip: %s", branch, tipLabel)}
 		for _, f := range d.Added {
 			lines = append(lines, "  + "+f)
 		}
@@ -514,6 +664,9 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		var lines []string
 		for _, s := range list {
 			meta := s.Branch
+			if len(s.allParents()) > 1 {
+				meta += " · merge"
+			}
 			if s.Task != "" {
 				meta += " · " + s.Task
 			}
@@ -528,82 +681,57 @@ func (a *App) vcsCommands(root *cobra.Command) {
 	logCmd.Flags().String("task", "", "Filter by task ID")
 	logCmd.Flags().Int("limit", 25, "Maximum snapshots to list")
 
-	a.projectCommand(grp, "diff [FROM] [TO]", "Diff two snapshots, or tip vs working tree", cobra.MaximumNArgs(2), func(p *Project, c *cobra.Command, args []string) error {
+	a.projectCommand(grp, "diff [FROM] [TO]", "Show unified LCS diff between snapshots or tip vs working tree", cobra.MaximumNArgs(2), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
 		if err := vcsInit(p.Root); err != nil {
 			return err
 		}
-		branch, _ := vcsHead(p.Root)
-		var fromTree, toTree map[string]string
-		fromLabel, toLabel := "", "working-tree"
-		if len(args) == 0 {
-			tip := vcsBranchTip(p.Root, branch)
-			fromLabel = tip
-			if tip != "" {
-				s, err := vcsLoadSnapshot(p.Root, tip)
-				if err != nil {
-					return err
-				}
-				fromTree = s.Tree
-			}
-			var err error
-			toTree, err = vcsScanTree(p.Root, false)
-			if err != nil {
-				return err
-			}
-		} else {
-			s1, err := vcsLoadSnapshot(p.Root, args[0])
-			if err != nil {
-				return err
-			}
-			fromLabel = s1.ID
-			fromTree = s1.Tree
-			if len(args) == 2 {
-				s2, err := vcsLoadSnapshot(p.Root, args[1])
-				if err != nil {
-					return err
-				}
-				toLabel = s2.ID
-				toTree = s2.Tree
-			} else {
-				toTree, err = vcsScanTree(p.Root, false)
-				if err != nil {
-					return err
-				}
-			}
+		fromTree, toTree, fromLabel, toLabel, err := vcsResolveDiffTrees(p.Root, args)
+		if err != nil {
+			return err
 		}
-		d := vcsCompareTrees(fromTree, toTree)
+		d, err := vcsBuildPatch(p.Root, fromTree, toTree, toLabel)
+		if err != nil {
+			return err
+		}
 		d.From = fromLabel
 		d.To = toLabel
-		for _, rel := range d.Modified {
-			before, err1 := vcsReadBlob(p.Root, fromTree[rel])
-			var after []byte
-			var err2 error
-			if toLabel == "working-tree" {
-				after, err2 = os.ReadFile(filepath.Join(p.Root, filepath.FromSlash(rel)))
-			} else {
-				after, err2 = vcsReadBlob(p.Root, toTree[rel])
-			}
-			if err1 == nil && err2 == nil {
-				d.Lines = append(d.Lines, vcsSimpleLineDiff(rel, before, after)...)
-			}
+		lines := []string{fmt.Sprintf("Diff %s -> %s  (+%d / ~%d / -%d)", d.From, d.To, len(d.Added), len(d.Modified), len(d.Deleted))}
+		if d.Patch != "" {
+			lines = append(lines, strings.TrimRight(d.Patch, "\n"))
 		}
-		var lines []string
-		lines = append(lines, fmt.Sprintf("Diff %s -> %s  (+%d / ~%d / -%d)", d.From, d.To, len(d.Added), len(d.Modified), len(d.Deleted)))
-		for _, f := range d.Added {
-			lines = append(lines, "  + "+f)
-		}
-		for _, f := range d.Modified {
-			lines = append(lines, "  ~ "+f)
-		}
-		for _, f := range d.Deleted {
-			lines = append(lines, "  - "+f)
-		}
-		lines = append(lines, d.Lines...)
 		return a.out(d, "%s", strings.Join(lines, "\n"))
 	})
+
+	patchCmd := a.projectCommand(grp, "patch [FROM] [TO]", "Export a clean Git-compatible unified diff patch", cobra.MaximumNArgs(2), func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fmt.Errorf("link a project directory first")
+		}
+		if err := vcsInit(p.Root); err != nil {
+			return err
+		}
+		fromTree, toTree, fromLabel, toLabel, err := vcsResolveDiffTrees(p.Root, args)
+		if err != nil {
+			return err
+		}
+		d, err := vcsBuildPatch(p.Root, fromTree, toTree, toLabel)
+		if err != nil {
+			return err
+		}
+		d.From = fromLabel
+		d.To = toLabel
+		outFile, _ := c.Flags().GetString("out")
+		if outFile != "" {
+			if err = os.WriteFile(outFile, []byte(d.Patch), 0644); err != nil {
+				return err
+			}
+			return a.out(map[string]any{"out": outFile, "bytes": len(d.Patch)}, "Wrote patch %s (%d bytes)", outFile, len(d.Patch))
+		}
+		return a.out(d, "%s", strings.TrimRight(d.Patch, "\n"))
+	})
+	patchCmd.Flags().String("out", "", "Write unified patch to a file")
 
 	a.projectCommand(grp, "branch [NAME]", "List agent lanes or create/switch to a new lane from current tip", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
@@ -651,7 +779,7 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		return a.out(name, "Switched to lane %s", name)
 	})
 
-	switchCmd := a.projectCommand(grp, "switch NAME", "Switch to another lane (auto-snapshots dirty tree first so work is never lost)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	switchCmd := a.projectCommand(grp, "switch NAME", "Switch to another lane (auto-snapshots dirty tree first)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
@@ -687,7 +815,126 @@ func (a *App) vcsCommands(root *cobra.Command) {
 	})
 	switchCmd.Flags().Bool("no-restore", false, "Move HEAD without rewriting working tree files")
 
-	restoreCmd := a.projectCommand(grp, "restore SNAP_ID", "Restore files from a snapshot (auto-saves a safety snapshot first)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	mergeCmd := a.projectCommand(grp, "merge LANE", "3-way merge another lane into the current lane (inserts conflict markers on overlaps)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fmt.Errorf("link a project directory first")
+		}
+		if err := vcsInit(p.Root); err != nil {
+			return err
+		}
+		cur, err := vcsHead(p.Root)
+		if err != nil {
+			return err
+		}
+		otherName := args[0]
+		if otherName == cur {
+			return fail(2, "cannot merge lane %q into itself", cur)
+		}
+		theirs, err := vcsLoadSnapshot(p.Root, otherName)
+		if err != nil {
+			return err
+		}
+		// Auto-save current working tree so dirty edits participate safely.
+		ours, err := vcsCreateSnapshot(p.Root, cur, "", "auto", "auto-save before merge from "+otherName)
+		if err != nil {
+			return err
+		}
+		lcaID, err := vcsFindLCA(p.Root, ours.ID, theirs.ID)
+		if err != nil {
+			return err
+		}
+		baseTree := map[string]string{}
+		if lcaID != "" {
+			if base, err := vcsLoadSnapshot(p.Root, lcaID); err == nil {
+				baseTree = base.Tree
+			}
+		}
+		allPaths := map[string]bool{}
+		for _, tr := range []map[string]string{baseTree, ours.Tree, theirs.Tree} {
+			for k := range tr {
+				allPaths[k] = true
+			}
+		}
+		paths := make([]string, 0, len(allPaths))
+		for k := range allPaths {
+			paths = append(paths, k)
+		}
+		slices.Sort(paths)
+
+		mergedTree := map[string]string{}
+		var conflicts []string
+		for _, rel := range paths {
+			bh, inB := baseTree[rel]
+			oh, inO := ours.Tree[rel]
+			th, inT := theirs.Tree[rel]
+			if oh == th {
+				if inO {
+					mergedTree[rel] = oh
+				}
+				continue
+			}
+			if oh == bh && inO == inB {
+				if inT {
+					mergedTree[rel] = th
+				}
+				continue
+			}
+			if th == bh && inT == inB {
+				if inO {
+					mergedTree[rel] = oh
+				}
+				continue
+			}
+			// Modify vs delete conflict.
+			if !inO || !inT {
+				conflicts = append(conflicts, rel)
+				if inO {
+					mergedTree[rel] = oh
+				} else if inT {
+					mergedTree[rel] = th
+				}
+				continue
+			}
+			var bBytes, oBytes, tBytes []byte
+			if inB {
+				bBytes, _ = vcsReadBlob(p.Root, bh)
+			}
+			oBytes, err = vcsReadBlob(p.Root, oh)
+			if err != nil {
+				return err
+			}
+			tBytes, err = vcsReadBlob(p.Root, th)
+			if err != nil {
+				return err
+			}
+			merged, hasConflict := merge3Text(bBytes, oBytes, tBytes, cur, otherName)
+			if hasConflict {
+				conflicts = append(conflicts, rel)
+			}
+			mh, err := vcsWriteBlob(p.Root, merged)
+			if err != nil {
+				return err
+			}
+			mergedTree[rel] = mh
+		}
+		if err = vcsApplyTree(p.Root, mergedTree); err != nil {
+			return err
+		}
+		if len(conflicts) > 0 {
+			vcsAppendOp(p.Root, vcsOp{Action: "merge-conflict", Branch: cur, SnapID: theirs.ID, Details: strings.Join(conflicts, ",")})
+			return fail(4, "merge conflict in %d file(s): %s (resolve conflict markers and run siltpm snap save)", len(conflicts), strings.Join(conflicts, ", "))
+		}
+		agent, _ := c.Flags().GetString("agent")
+		mergeSnap, err := vcsSaveSnapshotObj(p.Root, cur, []string{ours.ID, theirs.ID}, "", agent, fmt.Sprintf("merge %s into %s", otherName, cur), mergedTree)
+		if err != nil {
+			return err
+		}
+		vcsAppendOp(p.Root, vcsOp{Action: "merge", Branch: cur, SnapID: mergeSnap.ID, Details: "merged " + otherName})
+		return a.out(mergeSnap, "Merged %s into %s -> %s (clean)", otherName, cur, mergeSnap.ID)
+	})
+	mergeCmd.Flags().String("agent", "human", "Actor recording the merge")
+
+	restoreCmd := a.projectCommand(grp, "restore SNAP_ID", "Restore all or selected --file paths from a snapshot (auto-saves safety snapshot first)", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
@@ -702,6 +949,33 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		if err != nil {
 			return err
 		}
+		files, _ := c.Flags().GetStringSlice("file")
+		if len(files) > 0 {
+			for _, f := range files {
+				slash := filepath.ToSlash(filepath.Clean(f))
+				if !filepath.IsLocal(f) {
+					return fmt.Errorf("invalid path %q", f)
+				}
+				h, ok := target.Tree[slash]
+				if !ok {
+					_ = os.Remove(filepath.Join(p.Root, filepath.FromSlash(slash)))
+					continue
+				}
+				data, err := vcsReadBlob(p.Root, h)
+				if err != nil {
+					return err
+				}
+				full := filepath.Join(p.Root, filepath.FromSlash(slash))
+				if err = os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+					return err
+				}
+				if err = os.WriteFile(full, data, 0644); err != nil {
+					return err
+				}
+			}
+			vcsAppendOp(p.Root, vcsOp{Action: "restore", Branch: safety.Branch, SnapID: target.ID, Details: "files=" + strings.Join(files, ",") + " safety=" + safety.ID})
+			return a.out(map[string]any{"restored": target.ID, "files": files, "safety_snapshot": safety.ID}, "Restored %d file(s) from %s (safety: %s)", len(files), target.ID, safety.ID)
+		}
 		if err = vcsApplyTree(p.Root, target.Tree); err != nil {
 			return err
 		}
@@ -709,6 +983,55 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		return a.out(map[string]any{"restored": target.ID, "safety_snapshot": safety.ID}, "Restored %s (previous state saved as %s)", target.ID, safety.ID)
 	})
 	restoreCmd.Flags().Bool("yes", false, "Confirm restore")
+	restoreCmd.Flags().StringSlice("file", nil, "Restore only the specified relative file path(s)")
+
+	gcCmd := a.projectCommand(grp, "gc", "Garbage-collect unreferenced blobs from .siltpm/vcs/objects", cobra.NoArgs, func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fmt.Errorf("link a project directory first")
+		}
+		snaps, err := vcsListSnapshots(p.Root, "", "", 0)
+		if err != nil {
+			return err
+		}
+		live := map[string]bool{}
+		for _, s := range snaps {
+			for _, h := range s.Tree {
+				live[h] = true
+			}
+		}
+		objRoot := filepath.Join(vcsDir(p.Root), "objects")
+		dry, _ := c.Flags().GetBool("dry-run")
+		removed := 0
+		var bytesFreed int64
+		_ = filepath.WalkDir(objRoot, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(objRoot, path)
+			if err != nil {
+				return nil
+			}
+			h := strings.ReplaceAll(filepath.ToSlash(rel), "/", "")
+			if len(h) != 64 || live[h] {
+				return nil
+			}
+			if info, err := d.Info(); err == nil {
+				bytesFreed += info.Size()
+			}
+			removed++
+			if !dry {
+				_ = os.Remove(path)
+			}
+			return nil
+		})
+		res := map[string]any{"live_blobs": len(live), "removed_blobs": removed, "bytes_freed": bytesFreed, "dry_run": dry}
+		if dry {
+			return a.out(res, "GC preview: %d unreferenced blob(s) (%d bytes), %d live", removed, bytesFreed, len(live))
+		}
+		vcsAppendOp(p.Root, vcsOp{Action: "gc", Details: fmt.Sprintf("removed=%d bytes=%d", removed, bytesFreed)})
+		return a.out(res, "GC complete: removed %d blob(s) (%d bytes freed), %d live", removed, bytesFreed, len(live))
+	})
+	gcCmd.Flags().Bool("dry-run", false, "Report removable blobs without deleting them")
 
 	a.projectCommand(grp, "oplog", "Inspect the snapshot VCS operation log", cobra.NoArgs, func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
@@ -737,10 +1060,8 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		}
 		var lines []string
 		for _, op := range ops {
-			lines = append(lines, fmt.Sprintf("%s  %-8s %-14s %-12s %s", op.At, op.Action, op.Branch, op.SnapID, op.Details))
+			lines = append(lines, fmt.Sprintf("%s  %-14s %-14s %-12s %s", op.At, op.Action, op.Branch, op.SnapID, op.Details))
 		}
 		return a.out(ops, "%s", strings.Join(lines, "\n"))
 	})
-
-	_ = io.EOF
 }
