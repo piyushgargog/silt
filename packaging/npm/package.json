@@ -6,7 +6,7 @@
   "homepage": "https://github.com/piyushgargog/silt",
   "repository": {
     "type": "git",
-    "url": "https://github.com/piyushgargog/silt.git"
+    "url": "git+https://github.com/piyushgargog/silt.git"
   },
   "bin": {
     "siltpm": "bin/siltpm.js",

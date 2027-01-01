@@ -8,6 +8,7 @@
 - **CLI binary:** `siltpm` (server: `siltpmd`) — named to avoid colliding with the unrelated `Urcra/silt` CLI.
 - **Storage:** Offline-first SQLite (`%LOCALAPPDATA%\Silt\siltpm.db` on Windows; user config dir elsewhere; override with `SILTPM_HOME`).
 - **Privacy:** Ordinary commands work completely offline. Private notes, journals, local paths, Git links, shortcuts, timers, and habits never leave your machine.
+- **For AI agents:** Read [AGENTS.md](AGENTS.md) (contract, `--json` schema, exit codes, command map), [llms.txt](llms.txt) (index), or attach [skills/siltpm/SKILL.md](skills/siltpm/SKILL.md).
 
 ```mermaid
 flowchart LR
