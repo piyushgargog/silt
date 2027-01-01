@@ -93,14 +93,33 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		return a.out(d, "%s", strings.Join(lines, "\n"))
 	})
 
-	logCmd := a.projectCommand(grp, "log", "List snapshots (filter by --branch or --task)", cobra.NoArgs, func(p *Project, c *cobra.Command, args []string) error {
+	logCmd := a.projectCommand(grp, "log", "List snapshots along the current lane ancestry (use --all for every object)", cobra.NoArgs, func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fmt.Errorf("link a project directory first")
 		}
 		branch, _ := c.Flags().GetString("branch")
 		taskID, _ := c.Flags().GetString("task")
 		limit, _ := c.Flags().GetInt("limit")
-		list, err := vcsListSnapshots(p.Root, branch, taskID, limit)
+		showAll, _ := c.Flags().GetBool("all")
+		var (
+			list []vcsSnapshot
+			err  error
+		)
+		if showAll || (branch == "" && taskID != "") {
+			list, err = vcsListSnapshots(p.Root, branch, taskID, limit)
+		} else {
+			target := branch
+			if target == "" {
+				if err := vcsInit(p.Root); err != nil {
+					return err
+				}
+				target, err = vcsHead(p.Root)
+				if err != nil {
+					return err
+				}
+			}
+			list, err = vcsListAncestry(p.Root, target, taskID, limit)
+		}
 		if err != nil {
 			return err
 		}
@@ -123,9 +142,10 @@ func (a *App) vcsCommands(root *cobra.Command) {
 		}
 		return a.out(list, "%s", strings.Join(lines, "\n"))
 	})
-	logCmd.Flags().String("branch", "", "Filter by branch lane")
-	logCmd.Flags().String("task", "", "Filter by task ID")
+	logCmd.Flags().String("branch", "", "Walk ancestry of a specific branch lane (or filter with --all)")
+	logCmd.Flags().String("task", "", "Filter by task ID (searches all lanes unless --branch is set)")
 	logCmd.Flags().Int("limit", 25, "Maximum snapshots to list")
+	logCmd.Flags().Bool("all", false, "Include every immutable snapshot object in the store (pre-amend/squash)")
 
 	a.projectCommand(grp, "diff [FROM] [TO]", "Show unified LCS diff between snapshots or tip vs working tree", cobra.MaximumNArgs(2), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {

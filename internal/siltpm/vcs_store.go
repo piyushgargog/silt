@@ -427,6 +427,39 @@ func vcsListSnapshots(root, branch, taskID string, limit int) ([]vcsSnapshot, er
 	return all, nil
 }
 
+// vcsListAncestry walks the immutable parent DAG starting at a lane's tip,
+// hiding unreferenced pre-amend and pre-squash objects from the default log.
+func vcsListAncestry(root, branch, taskID string, limit int) ([]vcsSnapshot, error) {
+	tip := vcsBranchTip(root, branch)
+	if tip == "" {
+		return []vcsSnapshot{}, nil
+	}
+	seen := map[string]bool{}
+	queue := []string{tip}
+	var all []vcsSnapshot
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		s, err := vcsLoadSnapshot(root, id)
+		if err != nil {
+			continue
+		}
+		if taskID == "" || strings.EqualFold(s.Task, taskID) {
+			all = append(all, s)
+		}
+		queue = append(queue, s.allParents()...)
+	}
+	slices.SortFunc(all, func(a, b vcsSnapshot) int { return strings.Compare(b.At, a.At) })
+	if limit > 0 && len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
 func vcsApplyTreeWithModes(root string, target map[string]string, modes map[string]uint32) error {
 	current, err := vcsScanTree(root, false)
 	if err != nil {

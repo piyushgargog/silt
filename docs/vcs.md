@@ -59,7 +59,7 @@ Whenever a project has a linked directory, Silt automatically captures recovery 
 - `siltpm delegate` (`before delegate T1`)
 - `siltpm approve` (`before approve T1` and `approved T1`)
 
-Find them anytime with `siltpm snap log --task T1`.
+Find them anytime with `siltpm snap log --task T1`. By default `siltpm snap log` walks the current lane's DAG ancestry (so pre-`amend` and pre-`squash` snapshots stay out of your way); pass `--all` to inspect every immutable snapshot object in the store.
 
 ## History shaping (big milestone style)
 

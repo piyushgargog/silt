@@ -480,6 +480,15 @@ func TestVCSStressAmendSquashAndNestedIgnore(t *testing.T) {
 	if chain != 6 {
 		t.Fatalf("expected parent chain length 6 after 10 - 5 + 1 squash + amend, got %d", chain)
 	}
+	// Default `snap log` walks lane ancestry (6 clean snapshots), `--all` shows all 12 immutable objects.
+	logAncestry := invoke(t, 0, "snap", "log")["data"].([]any)
+	if len(logAncestry) != 6 {
+		t.Fatalf("expected default `snap log` to show 6 ancestry snapshots, got %d", len(logAncestry))
+	}
+	logAll := invoke(t, 0, "snap", "log", "--all")["data"].([]any)
+	if len(logAll) != 12 {
+		t.Fatalf("expected `snap log --all` to show 12 total objects, got %d", len(logAll))
+	}
 	amended, err := vcsLoadSnapshot(".", amendedID)
 	if err != nil {
 		t.Fatal(err)

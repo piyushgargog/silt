@@ -2,8 +2,8 @@ package siltpm
 
 import (
 	"bytes"
-	"encoding/json"
 	"testing"
+	"time"
 )
 
 func FuzzDecodeSnapshot(f *testing.F) {
@@ -49,20 +49,79 @@ func FuzzProjectValidate(f *testing.F) {
 }
 
 func FuzzMerge(f *testing.F) {
-	base := `{"Schema":1,"ID":"5a47aee5-c014-4188-8d78-dd8df2a79848","Name":"Demo","Priority":"normal","State":"active","Mode":"tasks","Tasks":[{"ID":"T1","UID":"11111111-1111-4111-8111-111111111111","Title":"A","State":"ready","Priority":"normal","Weight":1}],"Entries":[]}`
-	f.Add([]byte(base), []byte(base))
-	f.Fuzz(func(t *testing.T, localRaw, remoteRaw []byte) {
-		var b Snapshot
-		_ = json.Unmarshal([]byte(base), &b)
-		local, err := DecodeSnapshot(bytes.NewReader(localRaw))
-		if err != nil {
-			return
+	f.Add("A-local", "A-remote", "normal", "high", "ready", "done", "NewL", "NewR", 1.0, 2.0, uint8(0), false, false, false)
+	f.Add("A", "A-edit", "urgent", "low", "done", "ready", "", "R2", 1.5, 1.0, uint8(1), true, true, false)
+	f.Add("A-del", "A-edit", "normal", "normal", "active", "done", "L2", "L2", 2.0, 3.0, uint8(3), false, true, true)
+	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	mkTask := func(id, uid, title, state, prio string, w float64, del bool, after []string) *Task {
+		var comp, deleted *time.Time
+		if state == "done" {
+			c := now
+			comp = &c
 		}
-		remote, err := DecodeSnapshot(bytes.NewReader(remoteRaw))
-		if err != nil {
-			return
+		if del {
+			d := now
+			deleted = &d
+		}
+		return &Task{ID: id, UID: uid, Title: title, State: state, Priority: prio, Weight: w, Completed: comp, Deleted: deleted, After: after}
+	}
+	f.Fuzz(func(t *testing.T, titleL, titleR, prioL, prioR, stateL, stateR, newL, newR string, wL, wR float64, flags uint8, takeRemote, depL, depR bool) {
+		base := Snapshot{
+			Schema: 1, ID: "5a47aee5-c014-4188-8d78-dd8df2a79848", Name: "Demo",
+			Priority: "normal", State: "active", Mode: "tasks",
+			Tasks: []*Task{
+				mkTask("T1", "11111111-1111-4111-8111-111111111111", "A", "ready", "normal", 1, false, nil),
+				mkTask("T2", "22222222-2222-4222-8222-222222222222", "B", "ready", "normal", 1, false, nil),
+			},
+		}
+		var afterL, afterR []string
+		if depL {
+			afterL = []string{"T2"}
+		}
+		if depR {
+			afterR = []string{"T1"}
+		}
+		local := Snapshot{
+			Schema: 1, ID: base.ID, Name: "Demo", Priority: "normal", State: "active", Mode: "tasks",
+			Tasks: []*Task{
+				mkTask("T1", base.Tasks[0].UID, titleL, stateL, prioL, wL, flags&1 != 0, afterL),
+				mkTask("T2", base.Tasks[1].UID, "B", "ready", "normal", 1, flags&2 != 0, nil),
+			},
+		}
+		remote := Snapshot{
+			Schema: 1, ID: base.ID, Name: "Demo", Priority: "normal", State: "active", Mode: "tasks",
+			Tasks: []*Task{
+				mkTask("T1", base.Tasks[0].UID, titleR, stateR, prioR, wR, flags&4 != 0, nil),
+				mkTask("T2", base.Tasks[1].UID, "B-r", "ready", "normal", 1, flags&8 != 0, afterR),
+			},
+		}
+		if newL != "" {
+			local.Tasks = append(local.Tasks, mkTask("T3", "33333333-3333-4333-8333-333333333333", newL, "ready", "normal", 1, false, nil))
+		}
+		if newR != "" {
+			uid := "44444444-4444-4444-8444-444444444444"
+			if flags&16 != 0 {
+				uid = "33333333-3333-4333-8333-333333333333"
+			}
+			remote.Tasks = append(remote.Tasks, mkTask("T3", uid, newR, "ready", "normal", 1, false, nil))
 		}
 		m := mergePlan{}
-		_, _ = m.merge(b, local, remote)
+		if takeRemote {
+			m.take = "remote"
+		}
+		res, err := m.merge(base, local, remote)
+		if err != nil {
+			return
+		}
+		p, err := res.project()
+		if err != nil {
+			t.Fatalf("merge returned invalid project: %v", err)
+		}
+		p.rollup()
+		for _, tk := range p.Tasks {
+			if tk.State == "done" && p.blocked(tk) != "" {
+				t.Fatalf("merge left completed task %s blocked", tk.ID)
+			}
+		}
 	})
 }
