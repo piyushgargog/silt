@@ -41,12 +41,13 @@ func TestVCSHTTPSRoundTrip(t *testing.T) {
 		r.Close()
 		var result struct {
 			OK   bool
-			Data map[string]any
+			Data any
 		}
 		if err := json.Unmarshal(data, &result); err != nil || code != want || result.OK != (want == 0) {
 			t.Fatalf("%v exit %d want %d: %s (%v)", args, code, want, data, err)
 		}
-		return result.Data
+		m, _ := result.Data.(map[string]any)
+		return m
 	}
 	id := cli(0, "init", "RoundTrip")["ID"].(string)
 	db, err := sql.Open("sqlite", ":memory:")
@@ -55,7 +56,7 @@ func TestVCSHTTPSRoundTrip(t *testing.T) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	s := Server{DB: db, Identity: func(_ context.Context, token string) (string, error) { return token, nil }, Roles: Roles{id: {"owner": "owner"}}}
+	s := Server{DB: db, AssetDir: t.TempDir(), Identity: func(_ context.Context, token string) (string, error) { return token, nil }, Roles: Roles{id: {"owner": "owner", "view": "viewer"}}}
 	if err = s.Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +100,37 @@ func TestVCSHTTPSRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	assetBase := ts.URL + "/v1/projects/" + id + "/vcs/lfs"
+	write("one.bin", "hello")
+	write("two.bin", "hello")
+	write("hidden.bin", "ignored")
+	write(".siltpmignore", "hidden.bin\n")
+	cli(0, "snap", "lfs", "track", "*.bin")
+	t.Setenv("ASSET_USER", "view")
+	cli(5, "snap", "lfs", "push", "--remote", assetBase, "--token-env", "ASSET_USER")
+	put := cli(0, "snap", "lfs", "push", "--remote", assetBase, "--token-env", "SILTPM_TOKEN")
+	if put["pushed"] != float64(1) || len(put["files"].([]any)) != 2 {
+		t.Fatal(put)
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte("hello")))
+	dst := filepath.Join(t.TempDir(), "out")
+	pull := []string{"snap", "lfs", "pull", hash, "--remote", assetBase, "--token-env", "ASSET_USER", "--out", dst}
+	cli(0, pull...)
+	cli(4, pull...)
+	if b, e := os.ReadFile(dst); e != nil || string(b) != "hello" {
+		t.Fatal("asset transfer failed")
+	}
+	write(filepath.Join(s.AssetDir, id, hash), "corrupt")
+	cli(7, pull...)
+	cli(2, "snap", "lfs", "pull", hash, "--remote", "http://example.invalid")
+	cli(2, "snap", "lfs", "pull", "../"+hash[:61], "--remote", assetBase)
+	cli(6, "snap", "lfs", "push", "--remote", "one.bin")
+	for _, f := range []string{"one.bin", "two.bin", "hidden.bin", ".siltpmignore"} {
+		if e := os.Remove(f); e != nil {
+			t.Fatal(e)
+		}
+	}
+	take()
 	const doc = "guide\n"
 	const src = "package app\n"
 	write("docs/a.md", "first\n")

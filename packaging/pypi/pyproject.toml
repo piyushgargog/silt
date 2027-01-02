@@ -18,7 +18,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/piyushgargog/silt"
+Homepage = "https://piyushgargog.github.io/silt/"
+Documentation = "https://piyushgargog.github.io/silt/docs/"
 Repository = "https://github.com/piyushgargog/silt"
 
 [project.scripts]

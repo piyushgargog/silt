@@ -1,12 +1,14 @@
 # Silt (`siltpm`)
 
-> Local-first terminal project manager with an agent-native snapshot VCS (`siltpm snap`), structured memory, multi-agent orchestration, MCP stdio bridge, and optional self-hosted HTTPS team sync (`siltpmd`). CLI binaries are named `siltpm` and `siltpmd` to avoid colliding with `Urcra/silt`.
+> Local-first terminal project manager with an agent-native snapshot VCS (`siltpm snap`), structured memory, multi-agent orchestration, MCP stdio bridge, and optional self-hosted HTTPS team sync (`siltpmd`). CLI binaries are named `siltpm` and `siltpmd`.
 
 ## Agent Entry Points
 - [AGENTS.md](AGENTS.md): Terse operating contract, `--json` schema-1 envelope, exit codes `0/2/3/4/5/6/7`, command decision table, invariants.
 - [skills/siltpm/SKILL.md](skills/siltpm/SKILL.md): Attachable Agent Skill for operating Silt safely end-to-end.
 
 ## Core Documentation
+- [docs/start.md](docs/start.md): First project and snapshot.
+- [docs/operations.md](docs/operations.md): Workload measurements, deployment limits, backup and rollback.
 - [README.md](README.md): Overview, install channels, benchmarks, quick start, and Git/GitHub bridge usage.
 - [docs/install.md](docs/install.md): All installation methods (`curl`, PowerShell `irm`, `.exe` setup, `pip`/`pipx`/`uv`, `npm`/`npx`, Scoop, Homebrew, Winget, Go, Docker).
 - [docs/commands.md](docs/commands.md): Full CLI command reference, flags, exit codes, GitHub bridge, webhooks, sprints, fields, docs, automation, packs, releases, portfolio, orchestration.

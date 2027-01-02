@@ -34,6 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="${GITHUB_REF_NAME#v}"
+          export SILTPM_HOME="$(mktemp -d)"
           go test ./...
           mkdir -p dist stage
           for target in \
@@ -85,9 +86,18 @@ jobs:
               -e "s/REPLACE_WITH_WIN_ARM64_SHA256/${win_arm64^^}/g" \
             packaging/winget/piyushgargog.siltpm.installer.yaml > dist/piyushgargog.siltpm.installer.yaml
 
+      - name: Load version-specific release notes
+        shell: bash
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then
+            echo "SILT_NOTES=$notes" >> "$GITHUB_ENV"
+          fi
+
       - name: Upload GitHub Release assets
         uses: softprops/action-gh-release@v2
         with:
+          body_path: ${{ env.SILT_NOTES }}
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |

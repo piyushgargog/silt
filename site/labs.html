@@ -1,0 +1,156 @@
+<main class="lab"><div class="wrap" id="top"><div class="eyebrow">Interactive examples</div><h1>Silt Labs</h1><p>Explore sample projects and data. These demos run entirely in your browser.</p><a href="#benchmarks">Performance</a><a href="#dag">Snapshot history</a><a href="#packs">Storage</a><a href="#lanes">Agent lanes</a><a href="#security">Safety checks</a><a href="#github">GitHub &amp; CI</a><a href="#planning">Sprint planning</a></div>
+<section class="section" id="benchmarks">
+      <div class="wrap">
+        <div class="sec-grid">
+          <div class="sec-label">
+            <h2>Performance</h2>
+            <p class="sec-meta">13/13 ekido-ai repos<br>vyana monorepo (827 files)<br>Windows · stripped binary</p>
+            <a class="plain-link small" href="docs/capability-audit.html" rel="noopener"><span aria-hidden="true">↗</span> audit notes</a>
+          </div>
+          <div class="sec-content">
+            <p class="sec-desc">
+              Real numbers on isolated clones, best of 3 runs. Silt runs a SQLite-free fast path for
+              <code>snap status</code>/<code>log</code>/<code>diff</code>/<code>save</code> and packs similar files into <code>SLPK3</code> solid blocks.
+            </p>
+            <div class="tabs-row compact" role="tablist" aria-label="Benchmark view" id="bench-tabs">
+              <button type="button" role="tab" aria-selected="true" data-bench="speed">STATUS SPEED</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bench="storage">STORAGE (SLPK3)</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bench="totals">ORG SUMMARY</button>
+            </div>
+            <div class="bench-stage" id="bench-stage"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 02 SNAPSHOT DAG LAB ──────────────────────────────────────────────── -->
+    <section class="section" id="dag">
+      <div class="wrap">
+        <div class="sec-head">
+          <div class="sec-label"><h2>Snapshot history</h2></div>
+          <p class="sec-desc">
+            Every snapshot hashes its full sorted tree and metadata with SHA-256. No staging area.
+            Switching lanes or restoring auto-saves a safety snapshot first.
+          </p>
+        </div>
+
+        <div class="tabs-row compact" role="tablist" aria-label="DAG scenario" id="dag-tabs">
+          <button type="button" role="tab" aria-selected="true" data-dag="lane">AGENT LANE + MERGE</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-dag="bisect">BISECT HUNT</button>
+        </div>
+        <p class="lab-hint"><span class="tri" aria-hidden="true">▸</span> click any node in the graph to inspect its Merkle hash, parent link, and changed paths</p>
+
+        <div class="dag-stage">
+          <svg id="dag-svg" viewBox="0 0 860 190" role="img" aria-label="Interactive snapshot DAG graph"></svg>
+          <div class="dag-inspector" id="dag-inspector"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 03 SLPK3 SOLID PACK LAB ──────────────────────────────────────────── -->
+    <section class="section" id="packs">
+      <div class="wrap">
+        <div class="sec-head">
+          <div class="sec-label"><h2>Storage</h2></div>
+          <p class="sec-desc">
+            <code>ekido-core</code> (588 files) shrinks 31.1% from loose gzip objects to a delta + solid zlib pack
+            with a compact binary <code>SLIX3</code> index (12 B/block + 46 B/entry). Loose objects are pruned only after SHA-256 round-trip verification.
+          </p>
+        </div>
+
+        <div class="tabs-row compact" role="tablist" aria-label="Pack format" id="pack-tabs">
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-pack="loose">LOOSE GZIP</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-pack="slpk2">SLPK2 DELTA</button>
+          <button type="button" role="tab" aria-selected="true" data-pack="slpk3">SLPK3 DELTA+SOLID</button>
+        </div>
+
+        <div class="pack-stage" id="pack-stage"></div>
+        <pre class="code-block"><code><span class="c-p">$</span> siltpm snap pack --verify --prune
+<span class="c-dim"># skips packing automatically when loose objects are already smaller (pass --force to override)</span></code></pre>
+      </div>
+    </section>
+
+    <!-- ── 04 AGENT LANES TRACE ─────────────────────────────────────────────── -->
+    <section class="section" id="lanes">
+      <div class="wrap">
+        <div class="sec-head">
+          <div class="sec-label"><h2>Agent lanes</h2></div>
+          <p class="sec-desc">
+            Concurrent coding agents claim tasks with lease tokens (<code>SILTPM_CLAIM_TOKEN</code>), work inside isolated lanes,
+            and publish clean diffs back to <code>main</code> after review.
+          </p>
+        </div>
+
+        <div class="tabs-row compact" role="tablist" aria-label="Agent workflow mode" id="lane-tabs">
+          <button type="button" role="tab" aria-selected="true" data-lane="clean">CLEAN MERGE</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-lane="conflict">CONFLICT → ABORT</button>
+        </div>
+        <p class="lab-hint"><span class="tri" aria-hidden="true">▸</span> step through each state transition and watch its exit code</p>
+
+        <div class="trace-stage">
+          <div class="trace-steps" id="trace-steps" role="group" aria-label="Workflow steps"></div>
+          <pre class="trace-out" id="trace-out"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 05 SECURITY MODEL ────────────────────────────────────────────────── -->
+    <section class="section" id="security">
+      <div class="wrap">
+        <div class="sec-head">
+          <div class="sec-label"><h2>Safety checks</h2></div>
+          <p class="sec-desc">
+            Every dangerous operation refuses quietly guessing. Click a scenario to see the exact
+            guard, exit code, and error emitted by <code>siltpm</code>.
+          </p>
+        </div>
+
+        <div class="sec-lab">
+          <div class="threat-list" id="threat-list" role="listbox" aria-label="Security scenarios"></div>
+          <pre class="threat-out" id="threat-out"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── 06 GITHUB & CI ───────────────────────────────────────────────────── -->
+    <section class="section" id="github">
+      <div class="wrap">
+        <div class="sec-head">
+          <div class="sec-label"><h2>GitHub &amp; CI</h2></div>
+          <p class="sec-desc">
+            Import issues idempotently as <code>gh:#N</code> tasks, read exact failing Actions step logs,
+            verify PR checks (<code>exit 7</code> on red/cancelled/timed_out), and process HMAC-SHA256 webhooks.
+          </p>
+        </div>
+
+        <div class="tabs-row compact" role="tablist" aria-label="GitHub workflow" id="gh-tabs">
+          <button type="button" role="tab" aria-selected="true" data-gh="import">ISSUE SYNC</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-gh="ci">RED CI DEBUG</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-gh="publish">AUTO-CLOSE PUBLISH</button>
+        </div>
+        <pre class="code-block" id="gh-out"></pre>
+      </div>
+    </section>
+
+    <!-- ── 07 PLANNING & BURNDOWN ───────────────────────────────────────────── -->
+    <section class="section" id="planning">
+      <div class="wrap">
+        <div class="sec-head">
+          <div class="sec-label"><h2>Sprint planning</h2></div>
+          <p class="sec-desc">
+            Sprints, custom fields, workflow statuses, Markdown docs, SHA-256 attachments,
+            CSV billing exports, and a local browser dashboard (<code>siltpm serve</code>).
+          </p>
+        </div>
+        <p class="lab-hint"><span class="tri" aria-hidden="true">▸</span> click a task to toggle done/open — burndown remaining hours and billable total update live</p>
+
+        <div class="plan-stage">
+          <div class="plan-tasks" id="plan-tasks"></div>
+          <div class="plan-chart">
+            <div class="plan-metrics" id="plan-metrics"></div>
+            <svg id="burn-svg" viewBox="0 0 420 150" role="img" aria-label="Live sprint burndown chart"></svg>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>

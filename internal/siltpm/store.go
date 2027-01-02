@@ -101,33 +101,119 @@ func (a *App) projects() ([]*Project, error) {
 	attachDependencies(ps)
 	return ps, rows.Err()
 }
+
+// Read a consistent slice of the portfolio. Only direct prerequisite states
+// are needed to determine this project's readiness.
 func (a *App) resolve() (*Project, error) {
-	ps, e := a.projects()
+	tx, e := a.db.Begin()
 	if e != nil {
 		return nil, e
 	}
-	for _, p := range ps {
-		if strings.EqualFold(p.Name, a.project) || p.ID == a.project {
-			return p, nil
+	defer tx.Rollback()
+	id, e := a.selectedProject(tx)
+	if e != nil {
+		return nil, e
+	}
+	load := func(key string) (*Project, error) {
+		var raw []byte
+		if err := tx.QueryRow("SELECT body FROM projects WHERE id=?", key).Scan(&raw); err != nil {
+			return nil, err
+		}
+		var p Project
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return &p, nil
+	}
+	p, e := load(id)
+	if e != nil {
+		return nil, e
+	}
+	group := []*Project{p}
+	seen := map[string]bool{id: true}
+	for _, task := range p.Tasks {
+		for _, d := range task.Links {
+			if seen[d.Project] {
+				continue
+			}
+			seen[d.Project] = true
+			dep, err := load(d.Project)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			group = append(group, dep)
 		}
 	}
+	attachDependencies(group)
+	return p, nil
+}
+
+func (a *App) selectedProject(tx *sql.Tx) (string, error) {
 	if a.project != "" {
-		return nil, fail(3, "project %q not found", a.project)
+		var id string
+		e := tx.QueryRow("SELECT id FROM projects WHERE id=? OR name=? ORDER BY name LIMIT 1", a.project, a.project).Scan(&id)
+		if !errors.Is(e, sql.ErrNoRows) {
+			return id, e
+		}
+		// SQLite NOCASE only folds ASCII.
+		rows, e := tx.Query("SELECT id,name FROM projects ORDER BY name")
+		if e != nil {
+			return "", e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			if e = rows.Scan(&id, &name); e != nil {
+				return "", e
+			}
+			if strings.EqualFold(name, a.project) {
+				return id, nil
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return "", e
+		}
+		return "", fail(3, "project %q not found", a.project)
+	}
+	rows, e := tx.Query("SELECT id,root FROM projects WHERE root<>'' ORDER BY name")
+	if e != nil {
+		return "", e
+	}
+	defer rows.Close()
+	type folder struct{ id, path string }
+	var roots []folder
+	for rows.Next() {
+		var f folder
+		if e = rows.Scan(&f.id, &f.path); e != nil {
+			return "", e
+		}
+		roots = append(roots, f)
+	}
+	if e = rows.Err(); e != nil {
+		return "", e
 	}
 	for dir := a.cwd; ; dir = filepath.Dir(dir) {
-		for _, p := range ps {
-			if p.Root != "" && samePath(p.Root, dir) {
-				return p, nil
+		for _, f := range roots {
+			if f.path == dir {
+				return f.id, nil
+			}
+		}
+		for _, f := range roots {
+			if samePath(f.path, dir) {
+				return f.id, nil
 			}
 		}
 		if _, err := os.Stat(filepath.Join(dir, ".siltpm", "project.json")); err == nil {
-			return nil, fail(3, "unlinked .siltpm snapshot: use siltpm link --project NAME or select a project explicitly")
+			return "", fail(3, "unlinked .siltpm snapshot: use siltpm link --project NAME or select a project explicitly")
 		}
 		if filepath.Dir(dir) == dir {
 			break
 		}
 	}
-	return nil, fail(3, "run siltpm init or pass --project NAME")
+	return "", fail(3, "run siltpm init or pass --project NAME")
 }
 func canonicalPath(p string) string {
 	abs, err := filepath.Abs(p)

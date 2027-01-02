@@ -2,11 +2,11 @@
 
 Silt ships both the CLI (`siltpm`) and optional team sync server (`siltpmd`). Every binary installer verifies downloads against `SHA256SUMS.txt` from [GitHub Releases](https://github.com/piyushgargog/silt/releases).
 
-> **Release status note:** `v0.1.0` is live across **GitHub Releases** (all 6 OS/arch archives + `siltpm-windows-amd64-setup.exe`), **PyPI** (`siltpm`), **npm** (`siltpm`), **Homebrew tap** (`piyushgargog/tap`), **Scoop bucket** (`piyushgargog/scoop-bucket`), **Go**, `curl`, and PowerShell `irm`. **Winget** PR `microsoft/winget-pkgs#524709` is open with CLA signed.
+> [Latest release and checksums](https://github.com/piyushgargog/silt/releases/latest)
 
 ---
 
-## 1. Go install (works right now)
+## 1. Go install
 
 ```sh
 go install github.com/piyushgargog/silt/cmd/siltpm@latest
@@ -20,7 +20,7 @@ go install github.com/piyushgargog/silt/cmd/siltpmd@latest   # optional team syn
 curl -fsSL https://raw.githubusercontent.com/piyushgargog/silt/main/install.sh | sh
 ```
 Optional env vars:
-- `SILTPM_VERSION=v1.0.0` (default: `latest`)
+- `SILTPM_VERSION=v0.1.3` (default: `latest`)
 - `SILTPM_INSTALL_DIR=/custom/bin` (default: `/usr/local/bin` if writable, else `~/.local/bin`)
 
 ### Windows (`PowerShell`)
@@ -31,7 +31,7 @@ Downloads the matching `amd64`/`arm64` zip, verifies SHA-256, extracts to `%LOCA
 
 ## 3. Windows Setup Installer (`.exe`)
 
-Like Git for Windows, every tagged release builds `siltpm-windows-amd64-setup.exe` using [packaging/windows/siltpm.iss](../packaging/windows/siltpm.iss) (Inno Setup 6):
+Every tagged release builds `siltpm-windows-amd64-setup.exe` using [packaging/windows/siltpm.iss](../packaging/windows/siltpm.iss) (Inno Setup 6):
 - Installs `siltpm.exe` and `siltpmd.exe`
 - Optionally adds Silt to `PATH`
 - Adds a clean Start Menu / Add or Remove Programs uninstaller
@@ -74,12 +74,14 @@ brew install piyushgargog/tap/siltpm
 ```
 
 ### Winget (Windows)
-Manifests: `packaging/winget/piyushgargog.siltpm*.yaml` (PR `microsoft/winget-pkgs#524709` submitted):
+Check the [package submission](https://github.com/microsoft/winget-pkgs/pull/524709) before using Winget. Until approval, use the Windows installer.
 ```powershell
 winget install piyushgargog.siltpm
 ```
 
 ## 7. Docker
+
+Run the published Linux image with `docker run --rm ghcr.io/piyushgargog/silt:0.1.3 --version`. To build from this checkout, use the following commands.
 
 ```sh
 docker build -t siltpm .

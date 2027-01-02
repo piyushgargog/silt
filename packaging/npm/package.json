@@ -3,7 +3,7 @@
   "version": "0.0.0-dev",
   "description": "Silt (CLI: siltpm) — local-first terminal project manager with agent-native snapshot VCS, MCP, and optional team sync",
   "license": "MIT",
-  "homepage": "https://github.com/piyushgargog/silt",
+  "homepage": "https://piyushgargog.github.io/silt/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/piyushgargog/silt.git"

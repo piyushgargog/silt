@@ -61,7 +61,7 @@ This file is the authoritative, terse specification for AI coding agents (Claude
 | Git sync (FF-only) | `siltpm git fetch` / `siltpm git pull` / `siltpm git push` / `siltpm git sync --json` |
 | Encrypted full backup | `siltpm bundle create FILE --passphrase-env ENV` |
 | Portfolio forecast | `siltpm portfolio --capacity 40 --json` |
-| Multi-project dispatch | `siltpm orchestrate --portfolio --budget N --apply --json` |
+| Multi-project dispatch | `siltpm orchestrate --portfolio --per-project 3 --budget N --apply --json` |
 | Release flow | `siltpm release create V` → `approve V` → `publish V` → `manifest V --asset F` |
 | GitHub issues / PRs / CI | `siltpm gh status` / `runs` / `run log-failed` / `issues [--import]` / `pr checks` (`--yes` on writes) |
 | Webhooks / automations | `siltpm webhook ingest\|listen` · `siltpm automation add\|test` |
@@ -78,6 +78,7 @@ This file is the authoritative, terse specification for AI coding agents (Claude
 - Agents & MCP: [docs/agents-and-mcp.md](docs/agents-and-mcp.md)
 - Team sync (`siltpmd`): [docs/team-sync.md](docs/team-sync.md)
 - Capability audit: [docs/capability-audit.md](docs/capability-audit.md)
+- Operations and load checks: [docs/operations.md](docs/operations.md)
 - Install guide: [docs/install.md](docs/install.md)
 
 ## 6. Repo Test & Build Rules (Contributors)

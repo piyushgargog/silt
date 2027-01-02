@@ -20,9 +20,11 @@ import (
 type Identity func(context.Context, string) (string, error)
 type Roles map[string]map[string]string
 type Server struct {
-	DB       *sql.DB
-	Identity Identity
-	Roles    Roles
+	assetSlots chan struct{}
+	AssetDir   string
+	DB         *sql.DB
+	Identity   Identity
+	Roles      Roles
 }
 
 func (s Server) Init() error {
@@ -54,6 +56,7 @@ func (s Server) Init() error {
 	return e
 }
 func (s Server) Handler() http.Handler {
+	s.assetSlots = make(chan struct{}, 8)
 	hub := newBroker()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/projects/{id}", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })

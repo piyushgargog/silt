@@ -1,300 +1,65 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <title>Silt — Local-first project manager &amp; snapshot VCS</title>
-  <meta name="description" content="Silt (siltpm) is a local-first terminal project manager with a built-in SHA-256 snapshot VCS, SLPK3 delta+solid packs, sprints, GitHub/CI bridge, and multi-agent lanes.">
-  <meta property="og:title" content="SILT — Sessions end. Context stays.">
-  <meta property="og:description" content="One binary for tasks, memory, zero-staging SHA-256 snapshots, delta+solid packs, GitHub/CI workflows, and multi-agent lanes.">
-  <meta property="og:type" content="website">
-  <meta property="og:url" content="https://piyushgargog.github.io/silt/">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0b'/%3E%3Crect x='4' y='7' width='24' height='3' fill='%23e29148'/%3E%3Crect x='4' y='14' width='18' height='3' fill='%23e29148'/%3E%3Crect x='4' y='21' width='11' height='3' fill='%23e29148'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css">
-</head>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Silt — Project management and version control for humans and agents</title>
+<meta name="description" content="Track tasks, save snapshots and coordinate agents in one local-first CLI. Get the Silt agent skill, terminal commands and MCP configuration.">
+<link rel="icon" href="mark.svg"><link rel="stylesheet" href="silt.css">
+<link rel="alternate" type="text/plain" title="Agent index" href="llms.txt">
+<script defer src="silt.js"></script></head>
 <body>
-  <div class="grain" aria-hidden="true"></div>
-  <div class="hero-glow" aria-hidden="true"></div>
-
-  <!-- Minimal top-right utility row (no bloated sticky navbar) -->
-  <div class="topbar">
-    <div class="wrap topbar-inner">
-      <a href="https://github.com/piyushgargog/silt/releases/tag/v0.1.2" rel="noopener">v0.1.2</a>
-      <a href="https://github.com/piyushgargog/silt/blob/main/docs/commands.md" rel="noopener">docs</a>
-      <a href="llms.txt">llms.txt</a>
-      <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle light or dark theme" title="Toggle theme">light</button>
-    </div>
-  </div>
-
-  <main>
-    <!-- ── HERO ─────────────────────────────────────────────────────────────── -->
-    <section class="hero" id="top">
-      <div class="wrap">
-        <div class="wordmark">
-          <svg class="mark" width="46" height="46" viewBox="0 0 48 48" aria-hidden="true">
-            <rect x="2" y="6" width="44" height="6" fill="var(--accent)"/>
-            <rect x="2" y="18" width="33" height="6" fill="var(--accent)"/>
-            <rect x="2" y="30" width="21" height="6" fill="var(--accent)"/>
-            <rect x="2" y="40" width="10" height="3" fill="var(--accent)" opacity="0.55"/>
-          </svg>
-          <h1>SILT</h1>
-        </div>
-
-        <p class="hero-summary">
-          A local-first terminal project manager and <a class="hl" href="#dag">zero-staging snapshot VCS</a>.
-          Versions files with 64-hex SHA-256 Merkle hashing, compresses them into
-          <a class="hl" href="#packs">SLPK3 delta+solid packs</a>, coordinates
-          <a class="hl" href="#lanes">isolated agent lanes</a>, bridges
-          <a class="hl" href="#github">GitHub &amp; CI</a>, and runs
-          <a class="hl" href="#security">fail-closed security</a> from one 16.2 MB binary.
-        </p>
-
-        <p class="hero-caveat">
-          CLI binary is <code>siltpm</code> (server: <code>siltpmd</code>) to avoid colliding with <code>Urcra/silt</code>.
-          MIT licensed · SQLite local-first · 10 direct Go dependencies.
-        </p>
-
-        <!-- Install switcher -->
-        <div class="install-block" data-tabs>
-          <div class="tabs-row" role="tablist" aria-label="Installation method">
-            <button type="button" role="tab" id="it-term" aria-selected="true">TERMINAL</button>
-            <button type="button" role="tab" id="it-win" aria-selected="false" tabindex="-1">POWERSHELL</button>
-            <button type="button" role="tab" id="it-npm" aria-selected="false" tabindex="-1">NPM</button>
-            <button type="button" role="tab" id="it-pip" aria-selected="false" tabindex="-1">PIPX</button>
-            <button type="button" role="tab" id="it-brew" aria-selected="false" tabindex="-1">HOMEBREW</button>
-            <button type="button" role="tab" id="it-scoop" aria-selected="false" tabindex="-1">SCOOP</button>
-            <button type="button" role="tab" id="it-agent" aria-selected="false" tabindex="-1">AGENT</button>
-          </div>
-
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-term" tabindex="0">
-            <code id="ic-term">curl -fsSL https://piyushgargog.github.io/silt/install.sh | sh</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-term" aria-label="Copy curl installer">copy</button><span class="tip" role="status"></span></span>
-          </div>
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-win" hidden="until-found">
-            <code id="ic-win">irm https://piyushgargog.github.io/silt/install.ps1 | iex</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-win" aria-label="Copy PowerShell installer">copy</button><span class="tip" role="status"></span></span>
-          </div>
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-npm" hidden="until-found">
-            <code id="ic-npm">npm install -g siltpm</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-npm" aria-label="Copy npm command">copy</button><span class="tip" role="status"></span></span>
-          </div>
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-pip" hidden="until-found">
-            <code id="ic-pip">pipx install siltpm</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-pip" aria-label="Copy pipx command">copy</button><span class="tip" role="status"></span></span>
-          </div>
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-brew" hidden="until-found">
-            <code id="ic-brew">brew install piyushgargog/tap/siltpm</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-brew" aria-label="Copy Homebrew command">copy</button><span class="tip" role="status"></span></span>
-          </div>
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-scoop" hidden="until-found">
-            <code id="ic-scoop">scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket; scoop install siltpm</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-scoop" aria-label="Copy Scoop command">copy</button><span class="tip" role="status"></span></span>
-          </div>
-          <div class="cmd-box" role="tabpanel" aria-labelledby="it-agent" hidden="until-found">
-            <code id="ic-agent">Read https://piyushgargog.github.io/silt/AGENTS.md and operate this repo using siltpm --json</code>
-            <span class="copy"><button type="button" class="copy-btn" command="--copy" commandfor="ic-agent" aria-label="Copy agent instruction">copy</button><span class="tip" role="status"></span></span>
-          </div>
-        </div>
-
-        <div class="hero-links">
-          <a class="gh-pill" href="https://github.com/piyushgargog/silt" rel="noopener">
-            <span class="star" aria-hidden="true">★</span>
-            <span>piyushgargog/silt</span>
-            <span class="mono-sep">·</span>
-            <span>v0.1.2</span>
-          </a>
-          <a class="plain-link" href="https://github.com/piyushgargog/silt/releases/latest" rel="noopener"><span aria-hidden="true">↗</span> releases</a>
-          <a class="plain-link" href="AGENTS.md"><span aria-hidden="true">↗</span> AGENTS.md</a>
-          <a class="plain-link" href="skills/siltpm/SKILL.md"><span aria-hidden="true">↗</span> SKILL.md</a>
-        </div>
-      </div>
-    </section>
-
-    <!-- ── 01 BENCHMARKS ────────────────────────────────────────────────────── -->
-    <section class="section" id="benchmarks">
-      <div class="wrap">
-        <div class="sec-grid">
-          <div class="sec-label">
-            <h2>MEASURED</h2>
-            <p class="sec-meta">13/13 ekido-ai repos<br>vyana monorepo (827 files)<br>Windows · stripped binary</p>
-            <a class="plain-link small" href="https://github.com/piyushgargog/silt/blob/main/docs/capability-audit.md" rel="noopener"><span aria-hidden="true">↗</span> audit notes</a>
-          </div>
-          <div class="sec-content">
-            <p class="sec-desc">
-              Real numbers on isolated clones, best of 3 runs. Silt runs a SQLite-free fast path for
-              <code>snap status</code>/<code>log</code>/<code>diff</code>/<code>save</code> and packs similar files into <code>SLPK3</code> solid blocks.
-            </p>
-            <div class="tabs-row compact" role="tablist" aria-label="Benchmark view" id="bench-tabs">
-              <button type="button" role="tab" aria-selected="true" data-bench="speed">STATUS SPEED</button>
-              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bench="storage">STORAGE (SLPK3)</button>
-              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-bench="totals">ORG SUMMARY</button>
-            </div>
-            <div class="bench-stage" id="bench-stage"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ── 02 SNAPSHOT DAG LAB ──────────────────────────────────────────────── -->
-    <section class="section" id="dag">
-      <div class="wrap">
-        <div class="sec-head">
-          <div class="sec-label"><h2>SNAPSHOT DAG</h2></div>
-          <p class="sec-desc">
-            Every snapshot hashes its full sorted tree and metadata with SHA-256. No staging area.
-            Switching lanes or restoring auto-saves a safety snapshot first.
-          </p>
-        </div>
-
-        <div class="tabs-row compact" role="tablist" aria-label="DAG scenario" id="dag-tabs">
-          <button type="button" role="tab" aria-selected="true" data-dag="lane">AGENT LANE + MERGE</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-dag="bisect">BISECT HUNT</button>
-        </div>
-        <p class="lab-hint"><span class="tri" aria-hidden="true">▸</span> click any node in the graph to inspect its Merkle hash, parent link, and changed paths</p>
-
-        <div class="dag-stage">
-          <svg id="dag-svg" viewBox="0 0 860 190" role="img" aria-label="Interactive snapshot DAG graph"></svg>
-          <div class="dag-inspector" id="dag-inspector"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ── 03 SLPK3 SOLID PACK LAB ──────────────────────────────────────────── -->
-    <section class="section" id="packs">
-      <div class="wrap">
-        <div class="sec-head">
-          <div class="sec-label"><h2>SLPK3 PACKS</h2></div>
-          <p class="sec-desc">
-            <code>ekido-core</code> (588 files) shrinks 31.1% from loose gzip objects to a delta + solid zlib pack
-            with a compact binary <code>SLIX3</code> index (12 B/block + 46 B/entry). Loose objects are pruned only after SHA-256 round-trip verification.
-          </p>
-        </div>
-
-        <div class="tabs-row compact" role="tablist" aria-label="Pack format" id="pack-tabs">
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-pack="loose">LOOSE GZIP</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-pack="slpk2">SLPK2 DELTA</button>
-          <button type="button" role="tab" aria-selected="true" data-pack="slpk3">SLPK3 DELTA+SOLID</button>
-        </div>
-
-        <div class="pack-stage" id="pack-stage"></div>
-        <pre class="code-block"><code><span class="c-p">$</span> siltpm snap pack --verify --prune
-<span class="c-dim"># skips packing automatically when loose objects are already smaller (pass --force to override)</span></code></pre>
-      </div>
-    </section>
-
-    <!-- ── 04 AGENT LANES TRACE ─────────────────────────────────────────────── -->
-    <section class="section" id="lanes">
-      <div class="wrap">
-        <div class="sec-head">
-          <div class="sec-label"><h2>AGENT LANES</h2></div>
-          <p class="sec-desc">
-            Concurrent coding agents claim tasks with lease tokens (<code>SILTPM_CLAIM_TOKEN</code>), work inside isolated lanes,
-            and publish clean diffs back to <code>main</code> after review.
-          </p>
-        </div>
-
-        <div class="tabs-row compact" role="tablist" aria-label="Agent workflow mode" id="lane-tabs">
-          <button type="button" role="tab" aria-selected="true" data-lane="clean">CLEAN MERGE</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-lane="conflict">CONFLICT → ABORT</button>
-        </div>
-        <p class="lab-hint"><span class="tri" aria-hidden="true">▸</span> step through each state transition and watch its exit code</p>
-
-        <div class="trace-stage">
-          <div class="trace-steps" id="trace-steps" role="group" aria-label="Workflow steps"></div>
-          <pre class="trace-out" id="trace-out"></pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- ── 05 SECURITY MODEL ────────────────────────────────────────────────── -->
-    <section class="section" id="security">
-      <div class="wrap">
-        <div class="sec-head">
-          <div class="sec-label"><h2>FAIL-CLOSED</h2></div>
-          <p class="sec-desc">
-            Every dangerous operation refuses quietly guessing. Click a scenario to see the exact
-            guard, exit code, and error emitted by <code>siltpm v0.1.2</code>.
-          </p>
-        </div>
-
-        <div class="sec-lab">
-          <div class="threat-list" id="threat-list" role="listbox" aria-label="Security scenarios"></div>
-          <pre class="threat-out" id="threat-out"></pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- ── 06 GITHUB & CI ───────────────────────────────────────────────────── -->
-    <section class="section" id="github">
-      <div class="wrap">
-        <div class="sec-head">
-          <div class="sec-label"><h2>GITHUB &amp; CI</h2></div>
-          <p class="sec-desc">
-            Import issues idempotently as <code>gh:#N</code> tasks, read exact failing Actions step logs,
-            verify PR checks (<code>exit 7</code> on red/cancelled/timed_out), and process HMAC-SHA256 webhooks.
-          </p>
-        </div>
-
-        <div class="tabs-row compact" role="tablist" aria-label="GitHub workflow" id="gh-tabs">
-          <button type="button" role="tab" aria-selected="true" data-gh="import">ISSUE SYNC</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-gh="ci">RED CI DEBUG</button>
-          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-gh="publish">AUTO-CLOSE PUBLISH</button>
-        </div>
-        <pre class="code-block" id="gh-out"></pre>
-      </div>
-    </section>
-
-    <!-- ── 07 PLANNING & BURNDOWN ───────────────────────────────────────────── -->
-    <section class="section" id="planning">
-      <div class="wrap">
-        <div class="sec-head">
-          <div class="sec-label"><h2>PLANNING</h2></div>
-          <p class="sec-desc">
-            Sprints, custom fields, workflow statuses, Markdown docs, SHA-256 attachments,
-            CSV billing exports, and a local browser dashboard (<code>siltpm serve</code>).
-          </p>
-        </div>
-        <p class="lab-hint"><span class="tri" aria-hidden="true">▸</span> click a task to toggle done/open — burndown remaining hours and billable total update live</p>
-
-        <div class="plan-stage">
-          <div class="plan-tasks" id="plan-tasks"></div>
-          <div class="plan-chart">
-            <div class="plan-metrics" id="plan-metrics"></div>
-            <svg id="burn-svg" viewBox="0 0 420 150" role="img" aria-label="Live sprint burndown chart"></svg>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="footer">
-    <div class="wrap footer-inner">
-      <div class="footer-brand">
-        <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
-          <rect x="2" y="6" width="44" height="7" fill="var(--accent)"/>
-          <rect x="2" y="20" width="32" height="7" fill="var(--accent)"/>
-          <rect x="2" y="34" width="19" height="7" fill="var(--accent)"/>
-        </svg>
-        <span>silt</span>
-      </div>
-      <p class="footer-copy">Local-first project manager &amp; snapshot VCS · MIT License · binary <code>siltpm</code></p>
-      <p class="footer-links">
-        <a href="https://github.com/piyushgargog/silt/releases" rel="noopener">changelog</a>
-        <span>·</span>
-        <a href="https://github.com/piyushgargog/silt" rel="noopener">github</a>
-        <span>·</span>
-        <a href="https://github.com/piyushgargog/silt/blob/main/docs/commands.md" rel="noopener">docs</a>
-        <span>·</span>
-        <a href="https://github.com/piyushgargog/silt/blob/main/SECURITY.md" rel="noopener">security</a>
-        <span>·</span>
-        <a href="AGENTS.md">AGENTS.md</a>
-        <span>·</span>
-        <a href="llms.txt">llms.txt</a>
-      </p>
-    </div>
-  </footer>
-
-  <script src="app.js" defer></script>
-</body>
-</html>
+<header><nav class="wrap"><a class="brand" href="./"><img src="mark.svg" width="30" height="30" alt="">Silt</a>
+<a href="docs/">Docs</a><a href="docs/commands.html">Commands</a><a href="labs.html">Labs</a>
+<button id="search" aria-label="Search documentation"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>Search docs</span> <kbd>/</kbd></button>
+<a href="https://github.com/piyushgargog/silt" class="repo">GitHub ↗</a></nav></header>
+<dialog aria-label="Search documentation"><form method="dialog"><input type="search" autofocus placeholder="Search commands and guides…" aria-label="Search commands and guides"><button>Esc</button></form><div id="results"></div></dialog>
+<main>
+<section class="hero wrap">
+<div class="art" aria-hidden="true"><canvas></canvas><span>+ &nbsp; main</span><span>+ &nbsp; agent/T1</span><span>+ &nbsp; merge</span></div>
+<div class="intro">
+<a class="version" href="docs/release.html"><i></i> v0.1.3 &nbsp; / &nbsp; Release notes ↗</a>
+<h1>Silt<span>.</span></h1>
+<p>Local-first <a href="docs/commands.html#tasks-dependencies-progress">project management</a> and <a href="docs/vcs.html">version control</a> for humans and agents.</p>
+<p class="detail">Keep tasks, files and decisions together. Give your agent the context to pick up where you left off.</p>
+<div class="modes" role="group" aria-label="Setup method">
+<button aria-pressed="true" data-mode="agent">Agent</button>
+<button aria-pressed="false" data-mode="terminal">Terminal</button>
+<button aria-pressed="false" data-mode="mcp">MCP</button>
+</div>
+<div id="setup" aria-live="polite">
+<div id="agent"><pre><code>Read https://piyushgargog.github.io/silt/skills/siltpm/SKILL.md and show my next Silt task. Ask before setup or edits.</code></pre>
+<div class="links"><a href="skills/siltpm/SKILL.md">SKILL.md ↗</a><a href="llms.txt">llms.txt ↗</a><a href="docs/agents-and-mcp.html">Agent guide →</a></div></div>
+<div id="terminal" hidden><pre><code>npm install -g siltpm</code></pre>
+<div class="links"><a href="#install">Other installers ↓</a><a href="docs/">First project →</a></div></div>
+<div id="mcp" hidden><pre><code>{
+  "mcpServers": {
+    "silt": {
+      "command": "siltpm",
+      "args": ["-p", "atlas", "mcp", "serve"]
+    }
+  }
+}</code></pre>
+<div class="links">Replace atlas with your project. <a href="docs/agents-and-mcp.html#local-mcp-stdio-bridge">Read-only MCP →</a></div></div>
+</div></div></section>
+<section class="wrap playground">
+<div class="explain"><div class="eyebrow">01 / Agent workflow</div><h2>Who goes next?</h2>
+<p>Two tasks, one dependency. Finish the draft to unlock the review and see what the agent receives.</p>
+<button id="toggle" aria-pressed="false">Mark T1 done →</button>
+</div>
+<div class="simulation">
+<div class="task"><b>T1</b> Write the migration guide <span>ready</span></div>
+<div class="task"><b>T2</b> Review the guide <span>blocked</span></div>
+<div class="modes" role="group" aria-label="Example command"><button aria-pressed="true">ready</button><button aria-pressed="false">orchestrate</button></div>
+<div class="sample"><div><b>$</b> <span id="cmd">siltpm ready --json</span></div><pre aria-live="polite" id="response"></pre></div>
+<small>Local simulation · No agent calls</small>
+</div></section>
+<section class="wrap guides"><div class="eyebrow">02 / Field guides</div><h2>Inside Silt</h2>
+<div><a href="docs/vcs.html">Snapshot history <span>↗</span><p>Compare files, restore a snapshot and merge work from a separate lane.</p></a>
+<a href="docs/agents-and-mcp.html">Agent runs <span>↗</span><p>Route tasks to different agents, set limits and review proposed changes.</p></a>
+<a href="docs/team-sync.html">Team sync <span>↗</span><p>Share work through a self-hosted server and resolve conflicting edits.</p></a></div>
+<a class="more" href="labs.html">Explore seven interactive labs →</a></section>
+<section class="wrap" id="install"><div class="eyebrow">03 / Installation</div><h2>Run it locally</h2>
+<div class="tabs modes"><button aria-pressed="true">npm</button><button>PowerShell</button><button>macOS / Linux</button><button>pipx</button><button>Homebrew</button></div>
+<pre><code>npm install -g siltpm</code></pre><a href="docs/install.html">All installation methods →</a></section>
+</main>
+<footer><div class="wrap"><a class="brand" href="./"><img src="mark.svg" width="26" alt="">Silt</a><a href="docs/">Documentation</a><a href="llms.txt">llms.txt</a><a href="https://github.com/piyushgargog/silt/releases">Releases ↗</a></div></footer>
+</body></html>

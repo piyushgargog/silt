@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
+import re
 import os
 import pathlib
 import platform
@@ -57,7 +59,16 @@ def _parse_checksum(sums_text: str, asset: str) -> str | None:
 
 def _ensure_binary(name: str) -> pathlib.Path:
     os_name, arch, ext, asset = _target()
-    version = os.environ.get("SILTPM_VERSION", "latest")
+    version = os.environ.get("SILTPM_VERSION")
+    if not version:
+        try:
+            version = importlib.metadata.version("siltpm")
+        except importlib.metadata.PackageNotFoundError:
+            version = "latest"
+        if version == "0.0.0.dev0":
+            version = "latest"
+    if version != "latest" and not re.fullmatch(r"v?[0-9]+[.][0-9]+[.][0-9]+(?:[-+][a-zA-Z0-9.+-]+)?", version):
+        raise ValueError("Expected a release version or latest")
     if version != "latest" and not version.startswith("v"):
         version = "v" + version
     exe = ".exe" if os_name == "windows" else ""
@@ -100,9 +111,15 @@ def _ensure_binary(name: str) -> pathlib.Path:
             src = src_dir / f"{tool}{exe}"
             if src.exists():
                 target = dest_dir / f"{tool}{exe}"
-                shutil.copy2(src, target)
-                if os_name != "windows":
-                    target.chmod(0o755)
+                with tempfile.NamedTemporaryFile(dir=dest_dir, delete=False) as staged:
+                    stage = pathlib.Path(staged.name)
+                try:
+                    shutil.copy2(src, stage)
+                    if os_name != "windows":
+                        stage.chmod(0o755)
+                    os.replace(stage, target)
+                finally:
+                    stage.unlink(missing_ok=True)
 
     if not dest_bin.exists():
         raise RuntimeError(f"{name}{exe} not found inside {asset}")

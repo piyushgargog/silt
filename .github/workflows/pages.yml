@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'docs/**'
+      - 'README.md'
       - 'install.sh'
       - 'install.ps1'
       - 'llms.txt'
@@ -30,12 +32,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - name: Assemble static site
         run: |
-          mkdir -p _site/skills/siltpm
-          cp -r site/. _site/
-          cp install.sh install.ps1 llms.txt AGENTS.md _site/
-          cp skills/siltpm/SKILL.md _site/skills/siltpm/SKILL.md
+          python -m pip install Markdown==3.10.3
+          python site/build.py _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

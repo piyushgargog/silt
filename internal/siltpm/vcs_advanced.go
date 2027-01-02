@@ -1499,18 +1499,31 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 	lfsGrp := &cobra.Command{Use: "lfs", Short: "Track large binary assets with SHA-256 pointer files"}
 	grp.AddCommand(lfsGrp)
 	lfsCfg := func(root string) string { return filepath.Join(root, ".siltpm", "lfs.json") }
-	loadLFS := func(root string) []string {
+	loadLFS := func(root string) ([]string, error) {
 		var pats []string
-		if b, err := os.ReadFile(lfsCfg(root)); err == nil {
-			_ = json.Unmarshal(b, &pats)
+		b, e := os.ReadFile(lfsCfg(root))
+		if os.IsNotExist(e) {
+			return pats, nil
 		}
-		return pats
+		if e != nil {
+			return nil, e
+		}
+		if json.Unmarshal(b, &pats) != nil {
+			return nil, fail(7, "invalid asset tracking configuration")
+		}
+		return pats, nil
 	}
 	a.projectCommand(lfsGrp, "track PATTERN", "Register a glob pattern (e.g. *.psd, *.bin) for LFS pointer tracking", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
-		pats := loadLFS(p.Root)
+		pats, e := loadLFS(p.Root)
+		if e != nil {
+			return e
+		}
+		if _, e := filepath.Match(args[0], ""); e != nil || args[0] == "" {
+			return fail(2, "invalid tracking pattern")
+		}
 		if !slices.Contains(pats, args[0]) {
 			pats = append(pats, args[0])
 		}
@@ -1524,109 +1537,71 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
-		pats := loadLFS(p.Root)
+		pats, e := loadLFS(p.Root)
+		if e != nil {
+			return e
+		}
 		return a.out(pats, "%s", strings.Join(pats, "\n"))
 	})
-	a.projectCommand(lfsGrp, "status", "List workspace files matching LFS patterns and their SHA-256 pointer size", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
-		if p.Root == "" {
-			return fail(3, "link a project directory first")
+	for _, op := range []string{"status", "push", "pull"} {
+		use, help, args := op, "List matching assets and SHA-256 hashes", cobra.NoArgs
+		if op == "pull" {
+			use = "pull HASH"
+			help = "Verify a remote asset and save it locally"
+			args = cobra.ExactArgs(1)
 		}
-		pats := loadLFS(p.Root)
-		var matched []map[string]any
-		_ = filepath.WalkDir(p.Root, func(full string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
+		if op == "push" {
+			help = "Send each tracked object once to a directory or HTTPS store"
+		}
+		cmd := a.projectCommand(lfsGrp, use, help, args, func(p *Project, c *cobra.Command, args []string) error {
+			if p.Root == "" {
+				return fail(3, "link a project directory first")
 			}
-			rel, _ := filepath.Rel(p.Root, full)
-			slash := filepath.ToSlash(rel)
-			if vcsShouldSkip(slash) {
-				return nil
-			}
-			for _, pat := range pats {
-				if ok, _ := filepath.Match(pat, filepath.Base(slash)); ok {
-					st, _ := d.Info()
-					raw, _ := os.ReadFile(full)
-					sum := sha256.Sum256(raw)
-					matched = append(matched, map[string]any{"path": slash, "size": st.Size(), "sha256": hex.EncodeToString(sum[:])})
-					break
+			var dst *assetRemote
+			if op != "status" {
+				remote, e := resolveAssetRemote(c)
+				if e != nil {
+					return e
 				}
-			}
-			return nil
-		})
-		return a.out(matched, "%d LFS-tracked file(s)", len(matched))
-	})
-	lfsStoreDir := func(root string) string { return filepath.Join(vcsDir(root), "lfs") }
-	lfsPush := a.projectCommand(lfsGrp, "push", "Copy LFS-tracked objects to a local/shared directory store with SHA-256 verification", cobra.NoArgs, func(p *Project, c *cobra.Command, _ []string) error {
-		if p.Root == "" {
-			return fail(3, "link a project directory first")
-		}
-		remote, _ := c.Flags().GetString("remote")
-		if remote == "" {
-			return fail(2, "--remote DIR is required")
-		}
-		pats := loadLFS(p.Root)
-		pushed := 0
-		_ = filepath.WalkDir(p.Root, func(full string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			rel, _ := filepath.Rel(p.Root, full)
-			slash := filepath.ToSlash(rel)
-			if vcsShouldSkip(slash) {
-				return nil
-			}
-			for _, pat := range pats {
-				if ok, _ := filepath.Match(pat, filepath.Base(slash)); ok {
-					raw, rerr := os.ReadFile(full)
-					if rerr != nil {
-						return nil
+				dst = &remote
+				if op == "pull" {
+					h := strings.ToLower(strings.TrimSpace(args[0]))
+					out, _ := c.Flags().GetString("out")
+					size, e := dst.pull(c.Context(), filepath.Join(vcsDir(p.Root), "lfs"), h, out)
+					if e != nil {
+						return e
 					}
-					sum := sha256.Sum256(raw)
-					h := hex.EncodeToString(sum[:])
-					_ = vcsWriteAtomic(filepath.Join(lfsStoreDir(p.Root), h), raw, 0600)
-					_ = vcsWriteAtomic(filepath.Join(remote, h), raw, 0600)
-					pushed++
-					break
+					return a.out(map[string]any{"sha256": h, "size": size}, "Fetched LFS object %s (%d bytes)", h[:12], size)
 				}
 			}
-			return nil
-		})
-		return a.out(map[string]any{"pushed": pushed, "remote": remote}, "Pushed %d LFS object(s) to %s", pushed, remote)
-	})
-	lfsPush.Flags().String("remote", "", "Destination LFS store directory")
-	lfsPull := a.projectCommand(lfsGrp, "pull HASH", "Fetch and SHA-256 verify an LFS object from --remote DIR into .siltpm/vcs/lfs", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
-		if p.Root == "" {
-			return fail(3, "link a project directory first")
-		}
-		remote, _ := c.Flags().GetString("remote")
-		if remote == "" {
-			return fail(2, "--remote DIR is required")
-		}
-		h := strings.ToLower(strings.TrimSpace(args[0]))
-		if len(h) != 64 {
-			return fail(2, "expected 64-hex SHA-256 LFS hash")
-		}
-		raw, err := os.ReadFile(filepath.Join(remote, h))
-		if err != nil {
-			return fail(3, "LFS object %s not found in %s", h[:12], remote)
-		}
-		sum := sha256.Sum256(raw)
-		if hex.EncodeToString(sum[:]) != h {
-			return fail(7, "LFS object %s checksum mismatch", h[:12])
-		}
-		dst := filepath.Join(lfsStoreDir(p.Root), h)
-		if err := vcsWriteAtomic(dst, raw, 0600); err != nil {
-			return err
-		}
-		if outFile, _ := c.Flags().GetString("out"); outFile != "" {
-			if err := os.WriteFile(outFile, raw, 0644); err != nil {
-				return err
+			pats, e := loadLFS(p.Root)
+			if e != nil {
+				return e
 			}
+			ignored, _ := c.Flags().GetBool("include-ignored")
+			rows, n, e := scanAssets(c.Context(), p.Root, pats, dst, ignored)
+			if e != nil {
+				return e
+			}
+			if dst != nil {
+				return a.out(map[string]any{"pushed": n, "remote": dst.path, "files": rows}, "Pushed %d LFS object(s) to %s", n, dst.path)
+			}
+			var lines []string
+			for _, r := range rows {
+				lines = append(lines, fmt.Sprintf("%s  %d  %s", r["sha256"], r["size"], r["path"]))
+			}
+			return a.out(rows, "%d LFS-tracked file(s)\n%s", len(rows), strings.Join(lines, "\n"))
+		})
+		if op != "status" {
+			cmd.Flags().String("remote", "", "Directory or HTTPS base URL")
+			cmd.Flags().String("token-env", "", "Environment variable holding the bearer token")
 		}
-		return a.out(map[string]any{"sha256": h, "size": len(raw)}, "Fetched LFS object %s (%d bytes)", h[:12], len(raw))
-	})
-	lfsPull.Flags().String("remote", "", "Source LFS store directory")
-	lfsPull.Flags().String("out", "", "Optional destination file path")
+		if op == "pull" {
+			cmd.Flags().String("out", "", "New destination file")
+		} else {
+			cmd.Flags().Bool("include-ignored", false, "Include matching ignored files")
+		}
+	}
 
 	// snap git-export [REF] — materialize native Git commit object directly from Silt snapshot.
 	a.projectCommand(grp, "git-export [REF]", "Export a Silt snapshot into a native Git commit object (no working tree edits)", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {

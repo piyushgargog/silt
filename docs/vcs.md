@@ -2,7 +2,7 @@
 
 Silt includes a content-addressed snapshot VCS stored inside `.siltpm/vcs/`. It is designed for AI coding agents and rapid iteration:
 
-- **Zero staging area** — snapshot directly without `git add` (inspired by Jujutsu `jj`).
+- **Zero staging area** — snapshot directly without `git add`.
 - **Non-destructive by design** — lane switches and restores always capture a safety snapshot first.
 - **Task & agent lineage** — every snapshot can record the linked Silt task ID (`T1`) and actor (`claude`, `codex`, `agy`, `opencode`, `human`).
 - **Works with or without Git** — use it standalone on any folder, or co-located with Git to keep trial-and-error agent edits out of your Git history.
@@ -180,6 +180,8 @@ siltpm snap lfs pull <sha256> --remote D:\lfs-store
 siltpm snap git-export [REF]      # materialize native Git commit object
 siltpm snap git-object <sha1>     # pure-Go zlib loose object reader
 ```
+
+For verified HTTPS asset transfers and ignore rules, see [team storage](team-sync.md#large-file-storage).
 
 ## Integrity & cleanup
 

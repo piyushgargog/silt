@@ -252,31 +252,5 @@ func (a *App) portfolioCommands(root *cobra.Command) {
 	report.Flags().Float64("capacity", 40, "Available hours per person in the selected period")
 	report.Flags().String("sprint", "", "Limit workload to a sprint")
 	root.AddCommand(report)
-	root.AddCommand(&cobra.Command{Use: "inbox PERSON", Short: "Show open assignments and shared mentions across projects", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
-		ps, e := a.projects()
-		if e != nil {
-			return e
-		}
-		who := strings.TrimPrefix(args[0], "@")
-		if who == "" {
-			return fail(2, "person required")
-		}
-		lines := []string{}
-		for _, q := range ps {
-			if q.State != "active" {
-				continue
-			}
-			for _, t := range q.Tasks {
-				if t.Deleted == nil && t.State != "done" && strings.EqualFold(t.Assignee, who) {
-					lines = append(lines, q.Name+"/"+t.ID+" "+q.status(t)+" "+t.Title)
-				}
-			}
-			for _, v := range q.Entries {
-				if !v.Private && v.Kind == "comment" && slices.Contains(strings.Fields(v.Body), "@"+who) {
-					lines = append(lines, q.Name+"/"+v.Task+" "+v.Body)
-				}
-			}
-		}
-		return a.out(lines, "%s", strings.Join(lines, "\n"))
-	}})
+	a.teamInbox(root)
 }

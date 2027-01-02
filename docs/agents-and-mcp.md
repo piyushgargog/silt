@@ -114,3 +114,12 @@ Guarantees:
 - Mounts only the disposable copy at `/work:rw` — never host home, credentials, original checkout, or the Docker socket.
 - Returns stdout, stderr, and a reviewable diff patch.
 - **Fails closed** with exit `6` whenever the Docker CLI or daemon is unavailable.
+
+## Project budgets
+
+```sh
+siltpm orchestrate --portfolio --budget 8 --per-project 3
+siltpm orchestrate --portfolio --budget 8 --per-project 3 --apply
+```
+
+The first command previews eligible work. The second starts at most eight attempts in total and three per project. Each project gets up to its configured worker count in a round. Unused capacity may remain when all projects reach their limits. Retries count as starts. Existing run recovery and review do not spend a new attempt. Only projects locked at the start can receive work in that invocation.

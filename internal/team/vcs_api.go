@@ -42,6 +42,8 @@ func (s Server) vcsRoute(w http.ResponseWriter, r *http.Request, id, role string
 	prefix := "/v1/projects/" + id + "/vcs/"
 	rest := strings.TrimPrefix(r.URL.Path, prefix)
 	switch {
+	case strings.HasPrefix(rest, "lfs/"):
+		s.largeFile(w, r, id, strings.TrimPrefix(rest, "lfs/"), role)
 	case rest == "tags":
 		s.vcsTags(w, r, id, role)
 	case strings.HasPrefix(rest, "blobs/"):

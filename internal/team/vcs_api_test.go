@@ -140,3 +140,29 @@ func TestVCSServerStreamingAndDiff(t *testing.T) {
 		t.Fatalf("unexpected server-side diff response: %+v", diffResp)
 	}
 }
+
+func TestAssetBackpressureAndIsolation(t *testing.T) {
+	s := Server{AssetDir: t.TempDir(), assetSlots: make(chan struct{}, 1)}
+	data := []byte("release")
+	sum := sha256.Sum256(data)
+	key := hex.EncodeToString(sum[:])
+	request := func(method, project string, b []byte, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.largeFile(w, httptest.NewRequest(method, "/", bytes.NewReader(b)), project, key, "owner")
+		if w.Code != want {
+			t.Fatalf("%s got %d want %d", method, w.Code, want)
+		}
+		if want == 503 && w.Header().Get("Retry-After") == "" {
+			t.Fatal("missing retry delay")
+		}
+	}
+	s.assetSlots <- struct{}{}
+	request("PUT", "one", data, 503)
+	<-s.assetSlots
+	request("PUT", "one", nil, 422)
+	request("GET", "one", nil, 404)
+	request("PUT", "one", data, 204)
+	request("GET", "two", nil, 404)
+	request("GET", "one", nil, 200)
+}

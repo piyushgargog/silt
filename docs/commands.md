@@ -198,9 +198,9 @@ Record structured entries linked to the project or a task (`--task T1`, `--next 
 | `siltpm release git-tag VERSION [--sign]` | Create a local Git tag referencing a published Silt release |
 | `siltpm depends-on TASK PROJECT PREREQUISITE [--remove]` | Link a cross-project dependency by stable UID (cycle-checked across DB) |
 | `siltpm portfolio [--capacity 40] [--sprint S]` | Critical path, workload, capacity overages, unestimated and blocked work across active projects |
-| `siltpm inbox PERSON` | Open assignments and shared `@mentions` across active projects |
+| `siltpm inbox PERSON [--kind FILTER] [--sprint NAME] [--unread] [--mark-read]` | Open assignments and shared `@mentions` across active projects |
 | `siltpm policy [--mode paused\|review\|checked] [--jobs N] [--attempts N] [--timeout D] [--route TASK=AGENT]` | Set per-project autonomy, worker limits, attempt budget, and task routing |
-| `siltpm orchestrate [TASK...] [--portfolio] [--apply] [--budget N] [--with-context]` | Preview or dispatch ready tasks in dependency order (single project or cross-project `--portfolio` under one shared run budget) |
+| `siltpm orchestrate [TASK...] [--portfolio --per-project N] [--apply] [--budget N] [--with-context]` | Preview or dispatch ready tasks in dependency order (single project or cross-project `--portfolio` under one shared run budget) |
 
 ## GitHub bridge (Issues, PRs, comments & Actions CI/CD)
 
@@ -243,7 +243,7 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 | `siltpm snap clean [--yes]` / `mv SRC DST` / `rm PATH --yes` | Workspace cleanup and file helpers |
 | `siltpm snap format-patch FROM..TO --out-dir DIR` / `am PATCH...` | Export and apply numbered patch series |
 | `siltpm snap submodule status` / `add URL PATH --yes` / `update --yes` | Inspect, register, or update pinned submodules |
-| `siltpm snap lfs track PATTERN` / `list` / `status` / `push --remote DIR` / `pull HASH --remote DIR` | Track and sync large binary assets by SHA-256 pointer |
+| `siltpm snap lfs track PATTERN` / `list` / `status` / `push --remote STORE` / `pull HASH --remote STORE` | Track and sync large binary assets by SHA-256 pointer |
 | `siltpm snap git-export [REF]` / `git-object SHA` | Export snapshots to Git objects or read loose `.git/objects` directly in Go |
 | `siltpm snap commit-graph write\|status` | Build or inspect the topological reachability cache |
 | `siltpm snap hooks init\|list\|enable --yes\|disable` | Opt-in local lifecycle hooks (`pre-save`, `post-save`, `pre-publish`) |
@@ -267,3 +267,15 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 | `siltpm billing rate PERSON RATE` / `export [--format json\|csv] [--out F]` | Hourly billing rates and CSV/JSON export |
 | `siltpm level [--capacity 40] [--apply]` | Balance overloaded assignees across active projects |
 | `siltpm serve [--addr 127.0.0.1:8787] [--token-env ENV] [--role owner\|editor\|viewer]` | Embedded local web dashboard with optional Bearer token and role gating |
+
+## Workflow examples
+
+These examples require Silt v0.1.3 or later.
+
+| Command | Purpose |
+| --- | --- |
+| `siltpm inbox PERSON --kind mentions --unread --mark-read` | Display and acknowledge matching mentions on this device |
+| `siltpm inbox PERSON --sprint NAME --kind blocked` | List blocked assignments and reasons |
+| `siltpm orchestrate --portfolio --budget 8 --per-project 3 --apply` | Limit new attempts across projects and within each project |
+| `siltpm snap lfs push --remote URL --token-env SILTPM_TOKEN` | Send tracked files to an HTTPS store |
+| `siltpm snap lfs pull HASH --remote URL --token-env SILTPM_TOKEN --out FILE` | Verify a download before writing a new file |

@@ -1,6 +1,7 @@
 package siltpm
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -64,5 +65,49 @@ func TestDashboardWarmP95(t *testing.T) {
 	t.Logf("100 projects / 10,000 tasks: cold=%s warm p50=%s warm p95=%s (target <300ms)", cold, p50, p95)
 	if p95 >= 300*time.Millisecond {
 		t.Fatalf("warm p95 %s exceeded 300ms target", p95)
+	}
+}
+
+func TestMillionTaskSelection(t *testing.T) {
+	if os.Getenv("SILTPM_SCALE_TEST") != "1" {
+		t.Skip("set SILTPM_SCALE_TEST=1 for a million-task local fixture")
+	}
+	fixture(t)
+	a := opened(t)
+	tx, e := a.db.Begin()
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Rollback()
+	for i := range 1000 {
+		p := newLocalProject(fmt.Sprintf("Project-%04d", i))
+		for range 1000 {
+			p.add("Review the draft")
+		}
+		body, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec("INSERT INTO projects(id,name,root,rev,body) VALUES(?,?,?,1,?)", p.ID, p.Name, "", string(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e = tx.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	var samples []time.Duration
+	for i := range 100 {
+		a.project = fmt.Sprintf("Project-%04d", i*997%1000)
+		start := time.Now()
+		p, err := a.resolve()
+		if err != nil || p.Name != a.project || len(p.Tasks) != 1000 {
+			t.Fatal("invalid project selection", err)
+		}
+		samples = append(samples, time.Since(start))
+	}
+	slices.Sort(samples)
+	t.Logf("1,000 projects x 1,000 tasks, 100 named reads: p50=%s p95=%s", samples[49], samples[94])
+	if samples[94] > 100*time.Millisecond {
+		t.Fatal("project selection exceeded 100ms p95")
 	}
 }

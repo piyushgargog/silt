@@ -1,26 +1,3 @@
-// ── Theme toggle (defaults to dark matte, persists preference) ─────────────
-const themeBtn = document.getElementById('theme-toggle');
-function syncThemeLabel() {
-  if (!themeBtn) return;
-  const cur = document.documentElement.getAttribute('data-theme');
-  const isLight = cur ? cur === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
-  themeBtn.textContent = isLight ? 'dark' : 'light';
-}
-const saved = localStorage.getItem('silt-theme');
-if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved);
-syncThemeLabel();
-if (themeBtn) {
-  themeBtn.addEventListener('click', () => {
-    const cur = document.documentElement.getAttribute('data-theme');
-    const isLight = cur ? cur === 'light' : matchMedia('(prefers-color-scheme: light)').matches;
-    const next = isLight ? 'dark' : 'light';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('silt-theme', next);
-    syncThemeLabel();
-  });
-}
-
-// ── Install tab switcher + copy buttons ─────────────────────────────────────
 function bindTabs(container, onSelect) {
   const tabs = Array.from(container.querySelectorAll('[role="tab"]'));
   tabs.forEach((tab, idx) => {
@@ -49,89 +26,24 @@ function bindTabs(container, onSelect) {
   return activate;
 }
 
-document.querySelectorAll('[data-tabs]').forEach((root) => {
-  const panels = Array.from(root.querySelectorAll('[role="tabpanel"]'));
-  const activate = bindTabs(root, (tab, idx) => {
-    panels.forEach((p, i) => {
-      if (i === idx) { p.removeAttribute('hidden'); p.tabIndex = 0; }
-      else { p.hidden = 'until-found'; p.removeAttribute('tabindex'); }
-    });
-  });
-  panels.forEach((p, i) => {
-    const tab = root.querySelectorAll('[role="tab"]')[i];
-    p.addEventListener('beforematch', () => activate(tab, false));
-  });
-});
-
-// Copy button logic
-const timers = new WeakMap();
-let lastMsg = '';
-function report(btn, ok) {
-  const tip = btn.nextElementSibling;
-  clearTimeout(timers.get(btn));
-  btn.removeAttribute('data-copied');
-  btn.removeAttribute('data-failed');
-  let msg = ok ? 'copied' : 'failed';
-  if (msg === lastMsg) msg += '\u00A0';
-  lastMsg = msg;
-  tip.textContent = msg;
-  btn.setAttribute(ok ? 'data-copied' : 'data-failed', '');
-  timers.set(btn, setTimeout(() => {
-    btn.removeAttribute('data-copied');
-    btn.removeAttribute('data-failed');
-    tip.textContent = '';
-  }, 1800));
-}
-async function copyEl(btn, target) {
-  const text = target.innerText.trim();
-  try {
-    await navigator.clipboard.writeText(text);
-    report(btn, true);
-  } catch {
-    const prev = document.activeElement;
-    const ta = Object.assign(document.createElement('textarea'), { value: text });
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;opacity:0';
-    document.body.append(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    prev?.focus({ preventScroll: true });
-    report(btn, ok);
-  }
-}
-if ('CommandEvent' in window) {
-  document.addEventListener('command', (e) => {
-    if (e.command === '--copy') copyEl(e.source, e.target);
-  }, true);
-} else {
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[command="--copy"]');
-    if (!btn) return;
-    const t = document.getElementById(btn.getAttribute('commandfor'));
-    if (t) copyEl(btn, t);
-  });
-}
-
-// ── 01 Benchmarks Lab ───────────────────────────────────────────────────────
 const BENCH = {
   speed: [
-    ['ekido-inference (18)', 15.7, 35.9, 'ms', 46],
-    ['.github (9)', 15.7, 35.3, 'ms', 46],
-    ['ekido-infra (143)', 18.1, 37.0, 'ms', 46],
-    ['ekido-internal (526)', 24.3, 40.4, 'ms', 46],
-    ['ekido-web (363)', 29.5, 42.5, 'ms', 46],
-    ['ekido-core (588)', 41.2, 45.2, 'ms', 46],
-    ['vyana (827 monorepo)', 49.9, 48.2, 'ms', 52]
+    ['ekido-inference (18)', 15.7, 'ms'],
+    ['.github (9)', 15.7, 'ms'],
+    ['ekido-infra (143)', 18.1, 'ms'],
+    ['ekido-internal (526)', 24.3, 'ms'],
+    ['ekido-web (363)', 29.5, 'ms'],
+    ['ekido-core (588)', 41.2, 'ms'],
+    ['vyana (827 monorepo)', 49.9, 'ms']
   ],
   storage: [
-    ['.github (9)', 7.7, 37.3, 'KB', 37.3],
-    ['ekido-contracts (30)', 41.9, 74.8, 'KB', 74.8],
-    ['ekido-infra (143)', 214.9, 280.1, 'KB', 280.1],
-    ['ekido-web (363)', 1371.6, 1473.9, 'KB', 1473.9],
-    ['ekido-devices (126)', 1126.3, 1168.5, 'KB', 1168.5],
-    ['ekido-core (588)', 2732.7, 2857.0, 'KB', 2857.0],
-    ['vyana (827 monorepo)', 3277.1, 3260.5, 'KB', 3277.1]
+    ['.github (9)', 7.7, 'KB'],
+    ['ekido-contracts (30)', 41.9, 'KB'],
+    ['ekido-infra (143)', 214.9, 'KB'],
+    ['ekido-web (363)', 1371.6, 'KB'],
+    ['ekido-devices (126)', 1126.3, 'KB'],
+    ['ekido-core (588)', 2732.7, 'KB'],
+    ['vyana (827 monorepo)', 3277.1, 'KB']
   ]
 };
 
@@ -141,17 +53,17 @@ function renderBench(mode) {
   if (mode === 'totals') {
     benchStage.innerHTML =
       '<div class="b-summary-grid">' +
-        '<div class="b-stat"><div class="b-stat-num">13 / 13</div><div class="b-stat-lbl">faster status across ekido-ai repos</div></div>' +
-        '<div class="b-stat"><div class="b-stat-num">16,957.6 KB</div><div class="b-stat-lbl">total SLPK3 size vs .git 17,733.8 KB (-4.4%)</div></div>' +
+        '<div class="b-stat"><div class="b-stat-num">13</div><div class="b-stat-lbl">repositories measured</div></div>' +
+        '<div class="b-stat"><div class="b-stat-num">16,957.6 KB</div><div class="b-stat-lbl">total SLPK3 size</div></div>' +
         '<div class="b-stat"><div class="b-stat-num">200 / 200</div><div class="b-stat-lbl">end-to-end checks passed (3,152 real files)</div></div>' +
       '</div>';
     return;
   }
   const rows = BENCH[mode];
-  benchStage.innerHTML = rows.map(([name, silt, git, unit, maxV]) => {
+  const maxV = Math.max(...rows.map(row=>row[1]));
+  benchStage.innerHTML = rows.map(([name, silt, unit]) => {
     const pct = Math.max(4, Math.min(100, (silt / maxV) * 100)).toFixed(1);
-    const ratio = (mode === 'speed' ? (git / silt) : (git / silt)).toFixed(2) + 'x';
-    const note = silt <= git ? `<strong>${silt} ${unit}</strong> vs ${git} ${unit} (${ratio})` : `<strong>${silt} ${unit}</strong> vs ${git} ${unit}`;
+    const note = '<strong>'+silt+' '+unit+'</strong>';
     return `<div class="b-row">
       <div class="b-top"><span class="b-name">${name}</span><span class="b-val">${note}</span></div>
       <div class="b-track"><div class="b-fill" style="width:${pct}%"></div></div>
@@ -241,7 +153,7 @@ bindTabs(document.getElementById('dag-tabs'), (tab) => renderDAG(tab.dataset.dag
 const PACKS = {
   loose: { size: '3,968.3 KB', blobPct: 100, idxPct: 0, note: '588 separate gzip files · per-file 18B header · LZ77 resets every file', diff: 'baseline pre-pack', idx: '0 B (directory lookup)' },
   slpk2: { size: '3,103.6 KB', blobPct: 75, idxPct: 3.2, note: 'window-8 rolling chunk deltas + binary SLIX2 index', diff: '-864.7 KB (-21.8%) vs loose', idx: '~45 B/entry binary' },
-  slpk3: { size: '2,732.7 KB', blobPct: 66.2, idxPct: 2.7, note: 'window-10 deltas + 2 MiB extension-grouped solid zlib blocks', diff: '-1,235.6 KB (-31.1%) · -124.3 KB smaller than .git (2,857.0 KB)', idx: 'SLIX3: 12 B/block + 46 B/entry' }
+  slpk3: { size: '2,732.7 KB', blobPct: 66.2, idxPct: 2.7, note: 'window-10 deltas + 2 MiB extension-grouped solid zlib blocks', diff: '-1,235.6 KB (-31.1%)', idx: 'SLIX3: 12 B/block + 46 B/entry' }
 };
 const packStage = document.getElementById('pack-stage');
 function renderPack(k) {
@@ -249,7 +161,7 @@ function renderPack(k) {
   packStage.innerHTML =
     `<div class="pack-header">
        <div><div class="pack-size">${p.size}</div><div class="pack-delta">${p.diff}</div></div>
-       <div style="color:var(--muted);font-size:12px">ekido-core · 588 files · .git = 2,857.0 KB</div>
+       <div style="color:var(--muted);font-size:12px">ekido-core · 588 files</div>
      </div>
      <div class="pack-bar-wrap">
        <div class="pack-seg blobs" style="width:${p.blobPct}%"></div>

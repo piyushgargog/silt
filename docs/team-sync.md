@@ -102,3 +102,31 @@ go test -count=1 -v ./internal/team
 ```
 
 Without `SILTPM_TEST_POSTGRES`, `TestRevisionAPI` runs the identical contract against in-memory SQLite.
+
+## Team inbox
+
+Use `siltpm inbox ada` for assignments and shared comments that mention Ada. Private entries stay out of the inbox. Mentions match whole names, including punctuation such as `@Ada,`.
+
+```sh
+siltpm inbox ada --kind blocked
+siltpm inbox ada --kind reviews --sprint June
+siltpm inbox ada --kind mentions --unread
+siltpm -p atlas inbox ada --unread --mark-read
+```
+
+Read state lives on this device under `SILTPM_HOME`. Only displayed items are marked. A changed title, task status or run can bring a task back into view. Read state does not grant approval or change ownership.
+
+## Large file storage
+
+Set `SILTPM_LFS_DIR` on the server to a persistent, access-controlled directory outside the project checkout. Until configured, the endpoint returns 404. Include the directory in server backups and set a disk quota. The server separates projects by ID, verifies uploads before saving and allows viewers to download only. A single object can be up to 2 GiB. The server permits eight concurrent object transfers per handler. A saturated handler returns HTTP 503 with a five-second Retry-After header. Configure your proxy for the upload size and timeout.
+
+Use the project's HTTPS URL and an existing OIDC token in `SILTPM_TOKEN`. Replace PROJECT_ID with the project UUID and HASH with the full SHA-256 from status.
+
+```sh
+siltpm snap lfs track "*.bin"
+siltpm snap lfs status
+siltpm snap lfs push --remote https://sync.example.org/v1/projects/PROJECT_ID/vcs/lfs --token-env SILTPM_TOKEN
+siltpm snap lfs pull HASH --remote https://sync.example.org/v1/projects/PROJECT_ID/vcs/lfs --token-env SILTPM_TOKEN --out restored.bin
+```
+
+The CLI skips ignored files by default. For assets deliberately excluded from snapshots, inspect `snap lfs status --include-ignored` before using the same flag on push. Check the full list for sensitive files. Transfers are explicit. A pull verifies the object and refuses to overwrite an existing output file. Tokens are sent only when requested, and redirects are disabled.

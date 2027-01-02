@@ -49,7 +49,7 @@ func main() {
 	if e = db.PingContext(ctx); e != nil {
 		log.Fatal("cannot reach PostgreSQL")
 	}
-	server := team.Server{DB: db, Roles: roles, Identity: func(ctx context.Context, raw string) (string, error) {
+	server := team.Server{DB: db, AssetDir: os.Getenv("SILTPM_LFS_DIR"), Roles: roles, Identity: func(ctx context.Context, raw string) (string, error) {
 		token, e := verifier.Verify(ctx, raw)
 		if e != nil {
 			return "", e

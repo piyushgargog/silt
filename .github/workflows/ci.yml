@@ -18,6 +18,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Isolate Silt data
+        shell: bash
+        run: echo "SILTPM_HOME=$RUNNER_TEMP/silt-ci-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@v5
         with:
@@ -73,6 +76,9 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - name: Isolate Silt data
+        shell: bash
+        run: echo "SILTPM_HOME=$RUNNER_TEMP/silt-ci-$GITHUB_RUN_ID" >> "$GITHUB_ENV"
 
       - uses: actions/setup-go@v5
         with:

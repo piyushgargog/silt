@@ -85,8 +85,8 @@ siltpm bundle restore backup.silt.enc ./restored --yes --passphrase-env SILT_BUN
 ```sh
 siltpm portfolio --capacity 40 --json
 siltpm policy --mode review --jobs 2 --attempts 3 --json
-siltpm orchestrate --portfolio --budget 8 --json          # preview
-siltpm orchestrate --portfolio --budget 8 --apply --json  # execute
+siltpm orchestrate --portfolio --budget 8 --per-project 3 --json          # preview
+siltpm orchestrate --portfolio --budget 8 --per-project 3 --apply --json  # execute
 ```
 
 ## Full Documentation
