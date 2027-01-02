@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,7 @@ func (s Server) Handler() http.Handler {
 	s.assetSlots = make(chan struct{}, 8)
 	hub := newBroker()
 	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/projects", func(w http.ResponseWriter, r *http.Request) { s.listProjects(w, r) })
 	mux.HandleFunc("/v1/projects/{id}", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
 	mux.HandleFunc("/v1/projects/{id}/claims/{task}", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
 	mux.HandleFunc("/v1/projects/{id}/changes", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
@@ -69,18 +71,71 @@ func (s Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/projects/{id}/vcs/", func(w http.ResponseWriter, r *http.Request) { s.project(w, r, hub) })
 	return mux
 }
+func (s Server) authenticate(w http.ResponseWriter, r *http.Request) (string, bool) {
+	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found || token == "" {
+		http.Error(w, "authentication required", 401)
+		return "", false
+	}
+	who, e := s.Identity(r.Context(), token)
+	if e != nil || who == "" {
+		http.Error(w, "invalid credentials", 401)
+		return "", false
+	}
+	return who, true
+}
+
+func (s Server) listProjects(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	who, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	wantName := strings.TrimSpace(r.URL.Query().Get("name"))
+	type item struct {
+		ID   string `json:"id"`
+		Name string `json:"name,omitempty"`
+		Role string `json:"role"`
+	}
+	items := []item{}
+	ids := make([]string, 0, len(s.Roles))
+	for id, members := range s.Roles {
+		if members[who] != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		name := ""
+		var body string
+		err := s.DB.QueryRowContext(r.Context(), "SELECT body FROM revisions WHERE project=$1 ORDER BY rev DESC LIMIT 1", id).Scan(&body)
+		if err == nil {
+			var meta struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal([]byte(body), &meta) == nil {
+				name = meta.Name
+			}
+		}
+		if wantName != "" && !strings.EqualFold(name, wantName) && !strings.EqualFold(id, wantName) {
+			continue
+		}
+		items = append(items, item{ID: id, Name: name, Role: s.Roles[id][who]})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"projects": items})
+}
+
 func (s Server) project(w http.ResponseWriter, r *http.Request, hub *broker) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := r.PathValue("id")
 	ctx := r.Context()
-	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !found || token == "" {
-		http.Error(w, "authentication required", 401)
-		return
-	}
-	who, e := s.Identity(ctx, token)
-	if e != nil || who == "" {
-		http.Error(w, "invalid credentials", 401)
+	who, ok := s.authenticate(w, r)
+	if !ok {
 		return
 	}
 	role := s.Roles[id][who]
@@ -134,7 +189,7 @@ func (s Server) project(w http.ResponseWriter, r *http.Request, hub *broker) {
 			query = "SELECT rev,body FROM revisions WHERE project=$1 AND rev=$2"
 			args = append(args, v)
 		}
-		e = s.DB.QueryRowContext(ctx, query, args...).Scan(&rev, &body)
+		e := s.DB.QueryRowContext(ctx, query, args...).Scan(&rev, &body)
 		if errors.Is(e, sql.ErrNoRows) {
 			http.NotFound(w, r)
 			return

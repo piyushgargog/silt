@@ -34,7 +34,7 @@ siltpm snap save "First route" --task T1
 siltpm snap log
 ```
 
-Edit the file and run `siltpm snap diff` to see what changed. Each snapshot captures eligible files in the folder. Set ignore rules before saving sensitive files.
+Edit the file and run `siltpm snap diff` to see what changed. Each snapshot captures eligible files in the folder without needing Git. Set `.siltpmignore` (and optional `.siltpmattributes`) rules before saving sensitive or binary files.
 
 ## Pick up where you left off
 

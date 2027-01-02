@@ -67,10 +67,15 @@ siltpm snap publish "Clear milestone summary" --dry-run --json
 siltpm snap publish "Clear milestone summary" --json
 ```
 
-### E2. Native clone, attributes & pinned subprojects (no Git required)
+### E2. Native clone, attributes, signing, patches & pinned subprojects (no Git required)
 ```sh
 siltpm snap attributes path/to/file --json
-siltpm snap clone SOURCE DEST --branch main --sparse docs/,src/ --json
+siltpm snap clone SOURCE DEST --branch main --project my-app --sparse docs/,src/ --json
+siltpm snap ls-remote origin --json
+siltpm snap keygen --json
+siltpm snap sign --json
+siltpm snap verify --pub "$SILTPM_HOME/keys/default.ed25519.pub" --json
+siltpm snap am 0001-change.patch --json
 siltpm snap subproject add SOURCE vendor/lib --yes --json
 siltpm snap subproject status --json
 siltpm snap subproject update vendor/lib --yes --json

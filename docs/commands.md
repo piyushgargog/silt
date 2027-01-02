@@ -239,11 +239,13 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 | `siltpm snap reflog [--limit 30]` | Inspect `HEAD@{n}` operation history |
 | `siltpm snap renames [FROM] [TO] [--min-similarity 50]` | Detect exact and fuzzy file renames |
 | `siltpm snap blame-follow FILE [REF]` | Line attribution across renames and merge parents |
-| `siltpm snap sign [REF] [--ssh --key PATH]` / `verify [REF]` | Detached GPG or SSH snapshot signing and verification |
+| `siltpm snap keygen [--name N] [--out-dir D] [--force]` | Generate a built-in Ed25519 signing keypair in `SILTPM_HOME/keys/` (no GPG or SSH needed) |
+| `siltpm snap sign [REF] [--key PATH \| --ssh \| --gpg]` / `verify [REF] [--pub KEY_OR_FILE]` | Detached built-in Ed25519 (default), GPG, or SSH snapshot signing and verification |
 | `siltpm snap clean [--yes]` / `mv SRC DST` / `rm PATH --yes` | Workspace cleanup and file helpers |
-| `siltpm snap format-patch FROM..TO --out-dir DIR` / `am PATCH...` | Export and apply numbered patch series |
+| `siltpm snap format-patch FROM..TO --out-dir DIR` / `am PATCH... [--git-apply]` | Export numbered patch series and apply them in pure Go (`--git-apply` optional) |
 | `siltpm snap attributes PATH` | Explain active `.siltpmattributes` rules (`text`/`binary`, `eol`, `exec`, `merge`) for a path |
-| `siltpm snap clone SOURCE [DEST] [--branch B] [--name N] [--project-id UUID] [--sparse P1,P2]` | Staged clone from a local Silt store or authenticated `https://` `siltpmd` remote (no Git required) |
+| `siltpm snap clone SOURCE [DEST] [--branch B] [--name N] [--project NAME_OR_UUID] [--sparse P1,P2]` | Staged clone from a local Silt store or authenticated `https://` `siltpmd` remote by name or UUID (no Git required) |
+| `siltpm snap ls-remote [REMOTE]` | List lane refs and snapshot tips on a directory or authenticated `https://` `siltpmd` remote (no Git required) |
 | `siltpm snap subproject add\|status\|update\|remove` | Manage native pinned Silt subprojects without `.gitmodules` or Git (dirty-checked; `--yes` on writes) |
 | `siltpm snap publish MESSAGE [--native --remote R] [--dry-run]` | Publish a milestone natively to a Silt remote (`--native`, no Git) or via the default Git bridge |
 | `siltpm snap submodule status` / `add URL PATH --yes` / `update --yes` | Inspect, register, or update optional `.gitmodules` pinned submodules |

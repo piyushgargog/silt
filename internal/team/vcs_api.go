@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/piyushgargog/silt/internal/siltpm"
 )
 
 const maxVCSPayload = 16 << 20 // 16 MiB per blob/snapshot
@@ -46,6 +48,12 @@ func (s Server) vcsRoute(w http.ResponseWriter, r *http.Request, id, role string
 		s.largeFile(w, r, id, strings.TrimPrefix(rest, "lfs/"), role)
 	case rest == "tags":
 		s.vcsTags(w, r, id, role)
+	case rest == "blobs/missing":
+		s.vcsBlobsMissing(w, r, id)
+	case rest == "blobs/bundle":
+		s.vcsBlobsBundle(w, r, id, role)
+	case rest == "blobs/fetch":
+		s.vcsBlobsFetch(w, r, id)
 	case strings.HasPrefix(rest, "blobs/"):
 		s.vcsBlob(w, r, id, strings.TrimPrefix(rest, "blobs/"), role)
 	case strings.HasPrefix(rest, "snapshots/"):
@@ -55,6 +63,8 @@ func (s Server) vcsRoute(w http.ResponseWriter, r *http.Request, id, role string
 			return
 		}
 		s.vcsSnap(w, r, id, tail, role)
+	case rest == "refs":
+		s.vcsListRefs(w, r, id)
 	case strings.HasPrefix(rest, "refs/"):
 		s.vcsRef(w, r, id, strings.TrimPrefix(rest, "refs/"), role, hub)
 	case rest == "diff":
@@ -62,6 +72,163 @@ func (s Server) vcsRoute(w http.ResponseWriter, r *http.Request, id, role string
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func verifyVCSBlobDigest(raw []byte, hash string) (int, string) {
+	hasher := sha256.New()
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		zr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return 400, "invalid gzip blob"
+		}
+		n, err := io.Copy(hasher, io.LimitReader(zr, 50<<20+1))
+		_ = zr.Close()
+		if err != nil || n > 50<<20 {
+			return 400, "invalid gzip blob"
+		}
+	} else {
+		_, _ = hasher.Write(raw)
+	}
+	if hex.EncodeToString(hasher.Sum(nil)) != hash {
+		return 400, "blob digest mismatch"
+	}
+	return 0, ""
+}
+
+func validBlobHash(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(h)
+	return err == nil
+}
+
+func (s Server) vcsBlobsMissing(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var req struct {
+		Hashes []string `json:"hashes"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req) != nil || len(req.Hashes) > siltpm.VCSMaxBatchHashes {
+		http.Error(w, "invalid batch request", 400)
+		return
+	}
+	missing := []string{}
+	seen := map[string]bool{}
+	for _, h := range req.Hashes {
+		if !validBlobHash(h) {
+			http.Error(w, "invalid blob hash", 400)
+			return
+		}
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		var exists int
+		err := s.DB.QueryRowContext(r.Context(), "SELECT 1 FROM vcs_blobs WHERE project=$1 AND hash=$2", id, h).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			missing = append(missing, h)
+		} else if err != nil {
+			http.Error(w, "storage error", 500)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"missing": missing})
+}
+
+func (s Server) vcsBlobsBundle(w http.ResponseWriter, r *http.Request, id, role string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if role == "viewer" {
+		http.Error(w, "read only", 403)
+		return
+	}
+	entries, err := siltpm.DecodeVCSBlobBundle(http.MaxBytesReader(w, r.Body, siltpm.VCSMaxBundleBytes), siltpm.VCSMaxBundleBytes)
+	if err != nil {
+		http.Error(w, "invalid blob bundle: "+err.Error(), 400)
+		return
+	}
+	// Verify every blob's uncompressed SHA-256 before writing anything.
+	for _, e := range entries {
+		if code, msg := verifyVCSBlobDigest(e.Body, e.Hash); code != 0 {
+			http.Error(w, msg, code)
+			return
+		}
+	}
+	stored := 0
+	for _, e := range entries {
+		encoded := base64.StdEncoding.EncodeToString(e.Body)
+		res, err := s.DB.ExecContext(r.Context(), "INSERT INTO vcs_blobs(project,hash,body) VALUES ($1,$2,$3) ON CONFLICT(project,hash) DO NOTHING", id, e.Hash, encoded)
+		if err != nil {
+			http.Error(w, "storage error", 500)
+			return
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			stored++
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"received": len(entries), "stored": stored})
+}
+
+func (s Server) vcsBlobsFetch(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var req struct {
+		Hashes []string `json:"hashes"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req) != nil || len(req.Hashes) > siltpm.VCSMaxBatchHashes {
+		http.Error(w, "invalid batch request", 400)
+		return
+	}
+	entries := make([]siltpm.VCSBundleEntry, 0, len(req.Hashes))
+	seen := map[string]bool{}
+	var total int64 = 8
+	for _, h := range req.Hashes {
+		if !validBlobHash(h) {
+			http.Error(w, "invalid blob hash", 400)
+			return
+		}
+		if seen[h] {
+			continue
+		}
+		seen[h] = true
+		var encoded string
+		err := s.DB.QueryRowContext(r.Context(), "SELECT body FROM vcs_blobs WHERE project=$1 AND hash=$2", id, h).Scan(&encoded)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, "storage error", 500)
+			return
+		}
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			http.Error(w, "corrupt blob", 500)
+			return
+		}
+		total += 68 + int64(len(raw))
+		if total > siltpm.VCSMaxBundleBytes {
+			http.Error(w, "requested bundle exceeds limit", 413)
+			return
+		}
+		entries = append(entries, siltpm.VCSBundleEntry{Hash: h, Body: raw})
+	}
+	wire, err := siltpm.EncodeVCSBlobBundle(entries)
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	w.Header().Set("Content-Type", siltpm.VCSBlobBundleMIME)
+	_, _ = w.Write(wire)
 }
 
 func (s Server) vcsBlob(w http.ResponseWriter, r *http.Request, id, hash, role string) {
@@ -121,25 +288,8 @@ func (s Server) vcsBlob(w http.ResponseWriter, r *http.Request, id, hash, role s
 		http.Error(w, "invalid blob size", 400)
 		return
 	}
-	// Verify uncompressed SHA-256 matches the addressed hash using streaming I/O.
-	hasher := sha256.New()
-	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		zr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			http.Error(w, "invalid gzip blob", 400)
-			return
-		}
-		n, err := io.Copy(hasher, io.LimitReader(zr, 50<<20+1))
-		_ = zr.Close()
-		if err != nil || n > 50<<20 {
-			http.Error(w, "invalid gzip blob", 400)
-			return
-		}
-	} else {
-		_, _ = hasher.Write(raw)
-	}
-	if hex.EncodeToString(hasher.Sum(nil)) != hash {
-		http.Error(w, "blob digest mismatch", 400)
+	if code, msg := verifyVCSBlobDigest(raw, hash); code != 0 {
+		http.Error(w, msg, code)
 		return
 	}
 	encoded := base64.StdEncoding.EncodeToString(raw)
@@ -198,6 +348,39 @@ func (s Server) vcsSnap(w http.ResponseWriter, r *http.Request, id, snapID, role
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (s Server) vcsListRefs(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	rows, err := s.DB.QueryContext(r.Context(), "SELECT branch,snap_id,updated FROM vcs_refs WHERE project=$1 ORDER BY branch ASC", id)
+	if err != nil {
+		http.Error(w, "storage error", 500)
+		return
+	}
+	defer rows.Close()
+	type refItem struct {
+		Branch  string `json:"branch"`
+		SnapID  string `json:"snap_id"`
+		Updated string `json:"updated"`
+	}
+	refs := []refItem{}
+	for rows.Next() {
+		var it refItem
+		if err := rows.Scan(&it.Branch, &it.SnapID, &it.Updated); err != nil {
+			http.Error(w, "storage error", 500)
+			return
+		}
+		refs = append(refs, it)
+	}
+	if err := rows.Err(); err != nil {
+		http.Error(w, "storage error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"refs": refs})
 }
 
 func (s Server) vcsRef(w http.ResponseWriter, r *http.Request, id, branch, role string, hub *broker) {

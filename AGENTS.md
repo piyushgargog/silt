@@ -58,6 +58,13 @@ This file is the authoritative, terse specification for AI coding agents (Claude
 | Export clean archive | `siltpm snap archive [REF] --out file.tar.gz` |
 | Verify VCS integrity | `siltpm snap fsck --json` |
 | Push milestone to GitHub | `siltpm snap publish "MSG" --json` |
+| Publish natively (no Git) | `siltpm snap publish "MSG" --native --remote origin --json` |
+| Native clone (dir / HTTPS) | `siltpm snap clone SOURCE [DEST] [--project NAME\|UUID] [--sparse P1,P2] --json` |
+| List remote lane refs | `siltpm snap ls-remote [REMOTE] --json` |
+| Native pinned subprojects | `siltpm snap subproject add\|status\|update\|remove` (`--yes` on writes) |
+| Inspect file rules | `siltpm snap attributes PATH --json` |
+| Apply patch (pure Go) | `siltpm snap am PATCH... [--git-apply] --json` |
+| Built-in Ed25519 signing | `siltpm snap keygen` · `siltpm snap sign [REF]` · `siltpm snap verify [REF] [--pub F]` |
 | Git sync (FF-only) | `siltpm git fetch` / `siltpm git pull` / `siltpm git push` / `siltpm git sync --json` |
 | Encrypted full backup | `siltpm bundle create FILE --passphrase-env ENV` |
 | Portfolio forecast | `siltpm portfolio --capacity 40 --json` |

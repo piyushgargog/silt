@@ -78,6 +78,7 @@ All endpoints require `Authorization: Bearer <token>` and return `Cache-Control:
 
 | Method & Path | Purpose |
 | --- | --- |
+| `GET /v1/projects[?name=NAME]` | List authorized projects (optional case-insensitive name/ID filter for slug-based `snap clone`) |
 | `GET /v1/projects/{id}[?rev=N]` | Fetch latest (or specific) snapshot with `ETag` revision |
 | `PUT /v1/projects/{id}` | Publish new snapshot (requires `If-Match: "<rev>"`; `412` on stale rev) |
 | `GET /v1/projects/{id}/changes?after={rev}` | List up to 200 revision metadata entries strictly after `rev` |
@@ -87,9 +88,13 @@ All endpoints require `Authorization: Bearer <token>` and return `Cache-Control:
 | `GET /v1/projects/{id}/conflicts[?status=open\|resolved]` | List persisted conflicts for the project |
 | `POST /v1/projects/{id}/conflicts/{cid}/resolve` | Resolve an open conflict (`resolution: local\|remote`, `expected_rev`) — owner/maintainer only |
 | `GET/PUT /v1/projects/{id}/vcs/blobs/{sha256}` | Fetch or upload verified SHA-256 VCS blobs (streaming digest check; gzip or raw; member read, contributor+ write) |
+| `POST /v1/projects/{id}/vcs/blobs/missing` | Batch probe up to 500 blob hashes in one round-trip |
+| `POST /v1/projects/{id}/vcs/blobs/bundle` | Upload batched `SLBLDL01` blob bundle (up to 64 MiB; per-blob SHA-256 verified; contributor+ write) |
+| `POST /v1/projects/{id}/vcs/blobs/fetch` | Download batched `SLBLDL01` blob bundle in one round-trip (up to 64 MiB) |
 | `GET/PUT /v1/projects/{id}/vcs/snapshots/{snapID}` | Fetch or upload immutable VCS snapshot JSON objects |
 | `GET /v1/projects/{id}/vcs/snapshots/{snapID}/tree[?prefix=P]` | List snapshot tree entries (optionally filtered by path prefix for sparse sync) |
 | `GET /v1/projects/{id}/vcs/diff?from=A&to=B[&prefix=P]` | Compute changed paths entirely server-side without downloading blobs |
+| `GET /v1/projects/{id}/vcs/refs` | List all lane refs and tips on the remote (`siltpm snap ls-remote`) |
 | `GET/PUT /v1/projects/{id}/vcs/refs/{branch}` | Read or fast-forward-checked update of a VCS lane tip (publishes SSE event) |
 
 Use `siltpm watch [--auto-sync]` to subscribe to `GET /v1/projects/{id}/events` directly from your terminal.

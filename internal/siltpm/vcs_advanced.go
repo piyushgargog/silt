@@ -1155,8 +1155,9 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 	riCmd.Flags().String("plan", "", "Inline plan separated by ';' or newlines")
 	riCmd.Flags().String("plan-file", "", "Path to rebase plan file")
 
-	// snap sign / verify (real host GPG or ssh-keygen -Y)
-	signCmd := a.projectCommand(grp, "sign [REF]", "Create a detached GPG or SSH signature for a snapshot", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	// snap keygen / sign / verify (built-in pure-Go Ed25519 default; optional GPG or ssh-keygen -Y)
+	a.vcsEd25519KeygenCommand(grp)
+	signCmd := a.projectCommand(grp, "sign [REF]", "Create a detached Ed25519 (built-in), GPG, or SSH signature for a snapshot", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
@@ -1175,7 +1176,18 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 			return err
 		}
 		useSSH, _ := c.Flags().GetBool("ssh")
+		useGPG, _ := c.Flags().GetBool("gpg")
 		key, _ := c.Flags().GetString("key")
+		if useSSH && useGPG {
+			return fail(2, "pass only one of --ssh or --gpg")
+		}
+		if !useSSH && !useGPG {
+			res, err := signSnapshotEd25519(p.Root, snap, key)
+			if err != nil {
+				return err
+			}
+			return a.out(res, "Signed %s (Ed25519 %s)", shortSnapID(snap.ID), res["fingerprint"])
+		}
 		payload := []byte(snap.ID + "\n" + snap.TreeHash + "\n")
 		sigDir := filepath.Join(vcsDir(p.Root), "sigs")
 		if err := os.MkdirAll(sigDir, 0700); err != nil {
@@ -1204,7 +1216,7 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 			return a.out(map[string]any{"snapshot": snap.ID, "scheme": "ssh", "sig": dst}, "Signed %s (SSH)", snap.ID[:min(12, len(snap.ID))])
 		}
 		if _, err := exec.LookPath("gpg"); err != nil {
-			return fail(6, "gpg not found on PATH (or pass --ssh --key PATH)")
+			return fail(6, "gpg not found on PATH (or omit --gpg for built-in Ed25519 signing)")
 		}
 		dst := filepath.Join(sigDir, snap.ID+".gpg.sig")
 		gpgArgs := []string{"--batch", "--yes", "--detach-sign", "--armor", "-o", dst}
@@ -1218,10 +1230,11 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		}
 		return a.out(map[string]any{"snapshot": snap.ID, "scheme": "gpg", "sig": dst}, "Signed %s (GPG)", snap.ID[:min(12, len(snap.ID))])
 	})
-	signCmd.Flags().Bool("ssh", false, "Use ssh-keygen -Y instead of GPG")
-	signCmd.Flags().String("key", "", "GPG key ID or SSH private key path")
+	signCmd.Flags().Bool("ssh", false, "Use ssh-keygen -Y instead of built-in Ed25519")
+	signCmd.Flags().Bool("gpg", false, "Use GPG instead of built-in Ed25519")
+	signCmd.Flags().String("key", "", "Ed25519 private key path, GPG key ID, or SSH private key path")
 
-	verifyCmd := a.projectCommand(grp, "verify [REF]", "Verify detached GPG/SSH signature for a snapshot", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	verifyCmd := a.projectCommand(grp, "verify [REF]", "Verify detached Ed25519, GPG, or SSH signature for a snapshot", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
@@ -1240,6 +1253,15 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 			return err
 		}
 		sigDir := filepath.Join(vcsDir(p.Root), "sigs")
+		edSig := filepath.Join(sigDir, snap.ID+".ed25519.sig")
+		if _, err := os.Stat(edSig); err == nil {
+			pubArg, _ := c.Flags().GetString("pub")
+			res, err := verifySnapshotEd25519(edSig, snap, pubArg)
+			if err != nil {
+				return err
+			}
+			return a.out(res, "Valid Ed25519 signature on %s (%s)", shortSnapID(snap.ID), res["fingerprint"])
+		}
 		payload := []byte(snap.ID + "\n" + snap.TreeHash + "\n")
 		gpgSig := filepath.Join(sigDir, snap.ID+".gpg.sig")
 		sshSig := filepath.Join(sigDir, snap.ID+".ssh.sig")
@@ -1274,6 +1296,7 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		}
 		return fail(3, "no signature stored for snapshot %s", snap.ID[:min(12, len(snap.ID))])
 	})
+	verifyCmd.Flags().String("pub", "", "Trusted Ed25519 public key (hex or file path)")
 	verifyCmd.Flags().String("allowed-signers", "", "SSH allowed_signers file for SSH verification")
 	verifyCmd.Flags().String("principal", "", "Expected signer identity/principal for SSH verification")
 
@@ -1426,18 +1449,29 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 	})
 	fpCmd.Flags().String("out-dir", ".", "Directory to write numbered .patch files")
 
-	a.projectCommand(grp, "am PATCH_FILE...", "Apply one or more patch files via git apply and save snapshots", cobra.MinimumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	amCmd := a.projectCommand(grp, "am PATCH_FILE...", "Apply one or more patch files (pure Go by default; optional --git-apply) and save snapshots", cobra.MinimumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		if p.Root == "" {
 			return fail(3, "link a project directory first")
 		}
+		useGit, _ := c.Flags().GetBool("git-apply")
 		var applied []string
 		for _, pf := range args {
 			abs, err := filepath.Abs(pf)
 			if err != nil {
 				return err
 			}
-			if _, err := gitExec(p.Root, 30*time.Second, "apply", "--whitespace=nowarn", abs); err != nil {
-				return err
+			if useGit {
+				if _, err := gitExec(p.Root, 30*time.Second, "apply", "--whitespace=nowarn", abs); err != nil {
+					return err
+				}
+			} else {
+				raw, err := os.ReadFile(abs)
+				if err != nil {
+					return err
+				}
+				if _, err := applyUnifiedPatchPure(p.Root, raw); err != nil {
+					return err
+				}
 			}
 			var snap vcsSnapshot
 			if err := vcsWithLock(p.Root, func() error {
@@ -1449,6 +1483,7 @@ func (a *App) vcsAdvancedCommands(grp *cobra.Command) {
 		}
 		return a.out(map[string]any{"applied": applied}, "Applied %d patch(es)", len(applied))
 	})
+	amCmd.Flags().Bool("git-apply", false, "Use host git apply instead of the built-in pure-Go patch applier")
 
 	// snap submodule status|add|update
 	subGrp := &cobra.Command{Use: "submodule", Short: "Inspect, pin, or update Git submodules"}

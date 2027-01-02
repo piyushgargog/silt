@@ -3,6 +3,8 @@ package siltpm
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,6 +49,43 @@ func saveSubprojects(root string, m map[string]nativeSubproject) error {
 	return vcsWriteAtomic(subprojectsPath(root), raw, 0600)
 }
 
+func resolveRemoteProjectID(h endpoint, nameOrID string) (string, error) {
+	nameOrID = strings.TrimSpace(nameOrID)
+	if nameOrID == "" {
+		return "", fail(2, "--project (name or UUID) is required when cloning from an https:// siltpmd remote")
+	}
+	if uuid.Validate(nameOrID) == nil {
+		return nameOrID, nil
+	}
+	code, data, err := h.vcsDo("GET", h.server+"/v1/projects?name="+url.QueryEscape(nameOrID), "", nil)
+	if err != nil {
+		return "", err
+	}
+	if code != 200 {
+		return "", vcsHTTPError(code, "remote project lookup failed")
+	}
+	var resp struct {
+		Projects []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return "", fail(7, "invalid remote project list response")
+	}
+	if len(resp.Projects) == 0 {
+		return "", fail(3, "remote project %q not found (or unauthorized)", nameOrID)
+	}
+	if len(resp.Projects) > 1 {
+		var ids []string
+		for _, p := range resp.Projects {
+			ids = append(ids, p.ID)
+		}
+		return "", fail(4, "multiple remote projects match %q; pass --project-id with one of: %s", nameOrID, strings.Join(ids, ", "))
+	}
+	return resp.Projects[0].ID, nil
+}
+
 func cloneIntoStage(src, stage, branch, projectID string, sparse []string) (vcsSnapshot, int, int, error) {
 	if err := vcsInit(stage); err != nil {
 		return vcsSnapshot{}, 0, 0, err
@@ -55,17 +94,16 @@ func cloneIntoStage(src, stage, branch, projectID string, sparse []string) (vcsS
 	var sc, bc int
 	var err error
 	if strings.HasPrefix(src, "https://") {
-		if projectID == "" {
-			return tip, 0, 0, fail(2, "--project-id is required when cloning from an https:// siltpmd remote")
-		}
-		if uuid.Validate(projectID) != nil {
-			return tip, 0, 0, fail(2, "invalid --project-id %q", projectID)
-		}
 		h, cerr := configured()
 		if cerr != nil {
 			return tip, 0, 0, cerr
 		}
 		h.server = strings.TrimRight(src, "/")
+		resolvedID, rerr := resolveRemoteProjectID(h, projectID)
+		if rerr != nil {
+			return tip, 0, 0, rerr
+		}
+		projectID = resolvedID
 		tip, sc, bc, err = vcsPullHTTP(stage, projectID, branch, h, true, sparse)
 	} else {
 		absSrc, aerr := filepath.Abs(src)
@@ -162,6 +200,10 @@ func (a *App) vcsNativeCommands(grp *cobra.Command) {
 			branch, _ := c.Flags().GetString("branch")
 			name, _ := c.Flags().GetString("name")
 			projectID, _ := c.Flags().GetString("project-id")
+			projectSelector, _ := c.Flags().GetString("project")
+			if projectID == "" {
+				projectID = projectSelector
+			}
 			sparse, _ := c.Flags().GetStringSlice("sparse")
 			if branch == "" {
 				branch = "main"
@@ -187,6 +229,19 @@ func (a *App) vcsNativeCommands(grp *cobra.Command) {
 			}
 			if name == "" {
 				name = filepath.Base(absDst)
+			}
+			// Resolve remote project name/slug to UUID when cloning from https:// siltpmd.
+			if strings.HasPrefix(src, "https://") {
+				h, cerr := configured()
+				if cerr != nil {
+					return cerr
+				}
+				h.server = strings.TrimRight(src, "/")
+				resolvedID, rerr := resolveRemoteProjectID(h, projectID)
+				if rerr != nil {
+					return rerr
+				}
+				projectID = resolvedID
 			}
 			// Guard against duplicate project ID or name before creating staging files.
 			var existing int
@@ -234,9 +289,91 @@ func (a *App) vcsNativeCommands(grp *cobra.Command) {
 	}
 	cloneCmd.Flags().String("branch", "main", "Lane to check out")
 	cloneCmd.Flags().String("name", "", "Local project name (default: destination folder name)")
-	cloneCmd.Flags().String("project-id", "", "Remote project UUID (required for https:// siltpmd remotes)")
+	cloneCmd.Flags().String("project-id", "", "Remote project UUID (for https:// siltpmd remotes)")
+	cloneCmd.Flags().String("project", "", "Remote project name or UUID (for https:// siltpmd remotes)")
 	cloneCmd.Flags().StringSlice("sparse", nil, "Sparse checkout path prefixes")
 	grp.AddCommand(cloneCmd)
+
+	// 1b. siltpm snap ls-remote [REMOTE] (directory or authenticated https:// siltpmd; no Git required)
+	a.projectCommand(grp, "ls-remote [REMOTE]", "List lane refs on a directory or authenticated https:// siltpmd remote", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+		if p.Root == "" {
+			return fail(3, "link a project directory first")
+		}
+		remName := "origin"
+		if len(args) == 1 {
+			remName = args[0]
+		}
+		target := remName
+		if mapped := vcsLoadRemotes(p.Root)[remName]; mapped != "" {
+			target = mapped
+		}
+		type refRow struct {
+			Branch  string `json:"branch"`
+			SnapID  string `json:"snap_id"`
+			Updated string `json:"updated,omitempty"`
+		}
+		refs := []refRow{}
+		if strings.HasPrefix(target, "https://") {
+			h, err := configured()
+			if err != nil {
+				return err
+			}
+			h.server = strings.TrimRight(target, "/")
+			code, data, err := h.vcsDo("GET", h.vcsURL(p.ID, "refs"), "", nil)
+			if err != nil {
+				return err
+			}
+			if code != 200 {
+				return vcsHTTPError(code, "remote ref list failed")
+			}
+			var resp struct {
+				Refs []refRow `json:"refs"`
+			}
+			if err := json.Unmarshal(data, &resp); err != nil {
+				return fail(7, "invalid remote ref list response")
+			}
+			refs = resp.Refs
+		} else {
+			abs, err := filepath.Abs(target)
+			if err != nil {
+				return err
+			}
+			refsRoot := filepath.Join(vcsDir(abs), "refs")
+			if _, err := os.Stat(refsRoot); err != nil {
+				return fail(3, "remote %q is not a Silt snapshot store", target)
+			}
+			err = filepath.WalkDir(refsRoot, func(path string, d fs.DirEntry, werr error) error {
+				if werr != nil || d.IsDir() {
+					return werr
+				}
+				rel, rerr := filepath.Rel(refsRoot, path)
+				if rerr != nil {
+					return rerr
+				}
+				raw, rerr := os.ReadFile(path)
+				if rerr != nil {
+					return rerr
+				}
+				id := strings.TrimSpace(string(raw))
+				if id != "" {
+					refs = append(refs, refRow{Branch: filepath.ToSlash(rel), SnapID: id})
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			slices.SortFunc(refs, func(a, b refRow) int { return strings.Compare(a.Branch, b.Branch) })
+		}
+		var lines []string
+		for _, r := range refs {
+			lines = append(lines, fmt.Sprintf("%s\t%s", shortSnapID(r.SnapID), r.Branch))
+		}
+		if len(lines) == 0 {
+			lines = append(lines, "No refs on remote")
+		}
+		return a.out(map[string]any{"remote": remName, "refs": refs}, "%s", strings.Join(lines, "\n"))
+	})
 
 	// 2. siltpm snap subproject add|status|update|remove (native pinned subprojects, zero Git needed)
 	spGrp := &cobra.Command{Use: "subproject", Short: "Manage native pinned Silt subprojects without .gitmodules or Git"}

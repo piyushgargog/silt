@@ -189,8 +189,9 @@ siltpm snap hooks list | disable
 # Live watcher, topological cache, signing & LFS
 siltpm snap watch [--interval 500ms] [--auto-save]
 siltpm snap commit-graph write | status
-siltpm snap sign [REF] [--ssh --key PATH]
-siltpm snap verify [REF]
+siltpm snap keygen [--name default]
+siltpm snap sign [REF] [--key PATH | --ssh --key PATH | --gpg --key ID]
+siltpm snap verify [REF] [--pub KEY_OR_FILE]
 siltpm snap lfs track "*.bin"
 siltpm snap lfs push --remote D:\lfs-store
 siltpm snap lfs pull <sha256> --remote D:\lfs-store
@@ -215,7 +216,8 @@ Clone any local directory store or authenticated `https://` `siltpmd` remote int
 
 ```powershell
 siltpm snap clone D:\Backups\silt-vcs ./my-copy --name my-copy
-siltpm snap clone https://silt.example.org ./my-copy --project-id <UUID> --sparse docs/,src/
+siltpm snap clone https://silt.example.org ./my-copy --project my-app --sparse docs/,src/
+siltpm snap ls-remote origin
 ```
 
 Manage pinned Silt subprojects without `.gitmodules` or Git (metadata lives in `.siltpm/vcs/subprojects.json` and mirrors to `pins.json`):
@@ -245,5 +247,6 @@ Pure Silt workflows work with zero `git` executable on `PATH`. The following com
 - `siltpm git clone|fetch|pull|push|sync`, `siltpm git tag-push|tag-import`
 - `siltpm snap publish` (default without `--native`), `siltpm snap to-git`, `siltpm snap from-git`, `siltpm snap git-export`, `siltpm snap git-status`
 - `siltpm snap submodule` (`.gitmodules`-backed pins; use `siltpm snap subproject` for native pins)
-- `siltpm snap am` (applies external Git patches via `git apply`)
+- `siltpm snap am --git-apply` (default `snap am` is pure Go; `--git-apply` delegates binary/fuzzy patches to host `git apply`)
+- `siltpm snap sign --gpg` / `--ssh` (default `snap sign`/`verify` uses built-in Ed25519 via `snap keygen`)
 - `siltpm gh *` and `siltpm release git-tag` (`gh` CLI / local Git tags)

@@ -12,14 +12,14 @@
 - [README.md](README.md): Overview, install channels, benchmarks, quick start, and Git/GitHub bridge usage.
 - [docs/install.md](docs/install.md): All installation methods (`curl`, PowerShell `irm`, `.exe` setup, `pip`/`pipx`/`uv`, `npm`/`npx`, Scoop, Homebrew, Winget, Go, Docker).
 - [docs/commands.md](docs/commands.md): Full CLI command reference, flags, exit codes, GitHub bridge, webhooks, sprints, fields, docs, automation, packs, releases, portfolio, orchestration.
-- [docs/vcs.md](docs/vcs.md): Snapshot VCS layout, `.siltpmignore`/`.siltpmattributes`, `snap attributes`, `snap publish --native`, native `snap clone` and `snap subproject`, Git-free `sandbox run`, `SLPK3`/`SLIX3` delta+solid packs, worktrees, hooks, shallow/sparse pull, server-side diff, signing, LFS, and optional Git bridge commands.
+- [docs/vcs.md](docs/vcs.md): Snapshot VCS layout, `.siltpmignore`/`.siltpmattributes`, `snap attributes`, `snap publish --native`, native `snap clone` (by name or UUID) and `snap ls-remote`, `snap subproject`, pure-Go `snap am`, built-in Ed25519 signing, Git-free `sandbox run`, `SLPK3`/`SLIX3` delta+solid packs, worktrees, hooks, shallow/sparse pull, server-side diff, LFS, and optional Git bridge commands.
 - [docs/agents-and-mcp.md](docs/agents-and-mcp.md): AI adapters (`claude`, `codex`, `agy`, `opencode`, `custom`), delegation, parallel runs, MCP stdio bridge, Docker sandbox.
-- [docs/team-sync.md](docs/team-sync.md): Self-hosted `siltpmd` server, OIDC/RBAC, optimistic concurrency, SSE `watch`, shared leases, conflict resolution, PostgreSQL 17.
+- [docs/team-sync.md](docs/team-sync.md): Self-hosted `siltpmd` server, OIDC/RBAC, authorized project discovery (`/v1/projects`), remote ref listing (`/vcs/refs`), `SLBLDL01` batched blob wire sync, optimistic concurrency, SSE `watch`, shared leases, conflict resolution, PostgreSQL 17.
 - [docs/capability-audit.md](docs/capability-audit.md): Honest matrix of tested capabilities, evidence test names, and known boundaries.
 
 ## Source Map
 - `cmd/siltpm/`: CLI entrypoint.
 - `cmd/siltpmd/`: Team sync HTTP/HTTPS server entrypoint.
-- `internal/siltpm/`: Project core, SQLite store, op-log, views, TUI, planning (`sprint`, `field`, `workflow`, `automation`, `doc`, `attach`, `billing`, `level`), local web dashboard (`serve`), agents, snapshot VCS (`SLPK3`/`SLIX3` packs, worktrees, hooks, signing, LFS), GitHub bridge (`siltpm gh`, `webhook`), bundles, releases, portfolio, orchestration.
-- `internal/team/`: `siltpmd` API handlers, leases, SSE events, idempotent ops, VCS HTTP endpoints (streaming SHA-256, selective `/tree`, server-side `/diff`).
+- `internal/siltpm/`: Project core, SQLite store, op-log, views, TUI, planning (`sprint`, `field`, `workflow`, `automation`, `doc`, `attach`, `billing`, `level`), local web dashboard (`serve`), agents, snapshot VCS (`SLPK3`/`SLIX3` packs, `SLBLDL01` wire batching, pure-Go patch apply, built-in Ed25519 signing, native clone/subprojects, worktrees, hooks, LFS), GitHub bridge (`siltpm gh`, `webhook`), bundles, releases, portfolio, orchestration.
+- `internal/team/`: `siltpmd` API handlers, authorized project discovery, leases, SSE events, idempotent ops, VCS HTTP endpoints (streaming SHA-256, `SLBLDL01` batch missing/bundle/fetch, `/refs`, selective `/tree`, server-side `/diff`).
 - `internal/tagref/`: Tag name and snapshot ID validation.

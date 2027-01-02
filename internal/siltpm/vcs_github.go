@@ -119,7 +119,18 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 		return nil, fmt.Errorf("link a project directory first")
 	}
 	if _, err := os.Stat(filepath.Join(p.Root, ".git")); err != nil {
-		return nil, fail(3, "no .git repository in %s (run git init and add origin remote first)", p.Root)
+		remotes := vcsLoadRemotes(p.Root)
+		if _, ok := remotes[remote]; ok || len(remotes) > 0 {
+			hint := remote
+			if !ok {
+				for k := range remotes {
+					hint = k
+					break
+				}
+			}
+			return nil, fail(3, "no .git repository in %s; for Silt-native publishing run `siltpm snap publish %q --native --remote %s` (or pass --native)", p.Root, msg, hint)
+		}
+		return nil, fail(3, "no .git repository or Silt remote in %s; add a native remote with `siltpm snap remote add origin <path-or-https-url>` and run with --native (or use the optional Git bridge via `git init`)", p.Root)
 	}
 	msg = strings.TrimSpace(msg)
 	if msg == "" {

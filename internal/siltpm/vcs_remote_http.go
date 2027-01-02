@@ -34,7 +34,7 @@ func (h endpoint) vcsDo(method, fullURL, contentType string, body []byte) (int, 
 		return 0, nil, fail(6, "team VCS unavailable: %v", err)
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
+	data, err := io.ReadAll(io.LimitReader(res.Body, VCSMaxBundleBytes+1))
 	return res.StatusCode, data, err
 }
 
@@ -85,11 +85,146 @@ func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 	return tipSnap, snaps, blobs, nil
 }
 
+func readLocalBlobWire(root, hash string) ([]byte, error) {
+	raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:]))
+	if err != nil {
+		if os.IsNotExist(err) {
+			plain, perr := vcsReadBlob(root, hash)
+			if perr != nil {
+				return nil, fmt.Errorf("missing local blob %s: %w", hash, err)
+			}
+			return gzipBytes(plain)
+		}
+		return nil, err
+	}
+	return raw, nil
+}
+
+func uploadBlobsBatch(root, projectID string, h endpoint, hashes []string) (int, bool, error) {
+	if len(hashes) < 4 {
+		return 0, false, nil
+	}
+	// Ask server which hashes are actually missing in chunks of VCSMaxBatchHashes.
+	var missing []string
+	for start := 0; start < len(hashes); start += VCSMaxBatchHashes {
+		end := min(len(hashes), start+VCSMaxBatchHashes)
+		body, _ := json.Marshal(map[string][]string{"hashes": hashes[start:end]})
+		sc, resp, err := h.vcsDo("POST", h.vcsURL(projectID, "blobs/missing"), "application/json", body)
+		if err != nil {
+			return 0, true, err
+		}
+		if sc == http.StatusNotFound || sc == http.StatusMethodNotAllowed {
+			return 0, false, nil // Older siltpmd: fall back to per-object HEAD/PUT.
+		}
+		if sc != 200 {
+			return 0, true, vcsHTTPError(sc, "batch blob probe failed")
+		}
+		var mr struct {
+			Missing []string `json:"missing"`
+		}
+		if err := json.Unmarshal(resp, &mr); err != nil {
+			return 0, true, fail(7, "invalid batch probe response")
+		}
+		missing = append(missing, mr.Missing...)
+	}
+	if len(missing) == 0 {
+		return 0, true, nil
+	}
+	// Stream missing blobs in SLBLDL01 chunks up to 32 MiB each.
+	const chunkTarget = 32 << 20
+	var batch []VCSBundleEntry
+	batchBytes := 8
+	uploaded := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		wire, err := EncodeVCSBlobBundle(batch)
+		if err != nil {
+			return err
+		}
+		sc, _, err := h.vcsDo("POST", h.vcsURL(projectID, "blobs/bundle"), VCSBlobBundleMIME, wire)
+		if err != nil {
+			return err
+		}
+		if sc != 200 {
+			return vcsHTTPError(sc, "batch blob upload failed")
+		}
+		uploaded += len(batch)
+		batch = nil
+		batchBytes = 8
+		return nil
+	}
+	for _, hash := range missing {
+		raw, err := readLocalBlobWire(root, hash)
+		if err != nil {
+			return uploaded, true, err
+		}
+		if len(raw) > VCSMaxSingleBlobWire {
+			return uploaded, true, fail(2, "blob %s exceeds %d MiB wire limit", hash[:12], VCSMaxSingleBlobWire>>20)
+		}
+		if batchBytes+68+len(raw) > chunkTarget || len(batch) >= VCSMaxBatchHashes {
+			if err := flush(); err != nil {
+				return uploaded, true, err
+			}
+		}
+		batch = append(batch, VCSBundleEntry{Hash: hash, Body: raw})
+		batchBytes += 68 + len(raw)
+	}
+	if err := flush(); err != nil {
+		return uploaded, true, err
+	}
+	return uploaded, true, nil
+}
+
+func fetchBlobsBatch(root, projectID string, h endpoint, hashes []string, totalBytes *int64, capBytes int64) (int, bool, error) {
+	if len(hashes) < 4 {
+		return 0, false, nil
+	}
+	fetched := 0
+	for start := 0; start < len(hashes); start += 200 {
+		end := min(len(hashes), start+200)
+		body, _ := json.Marshal(map[string][]string{"hashes": hashes[start:end]})
+		sc, resp, err := h.vcsDo("POST", h.vcsURL(projectID, "blobs/fetch"), "application/json", body)
+		if err != nil {
+			return fetched, true, err
+		}
+		if sc == http.StatusNotFound || sc == http.StatusMethodNotAllowed {
+			return fetched, false, nil // Older siltpmd: fall back to per-object GET.
+		}
+		if sc != 200 {
+			return fetched, true, vcsHTTPError(sc, "batch blob fetch failed")
+		}
+		entries, err := DecodeVCSBlobBundle(bytes.NewReader(resp), VCSMaxBundleBytes)
+		if err != nil {
+			return fetched, true, fail(7, "invalid batch blob bundle: %v", err)
+		}
+		for _, e := range entries {
+			if err := vcsVerifyBlobDigest(e.Body, e.Hash); err != nil {
+				return fetched, true, err
+			}
+			*totalBytes += int64(len(e.Body))
+			if *totalBytes > capBytes {
+				return fetched, true, fail(7, "remote pull exceeds %d MiB transfer limit", capBytes/(1<<20))
+			}
+			dstBlob := filepath.Join(vcsDir(root), "objects", e.Hash[:2], e.Hash[2:])
+			if err := vcsWriteAtomic(dstBlob, e.Body, 0600); err != nil {
+				return fetched, true, err
+			}
+			fetched++
+		}
+	}
+	return fetched, true, nil
+}
+
 func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) (vcsSnapshot, int, int, error) {
 	seen := map[string]bool{}
 	queue := []string{tipID}
 	snaps, blobs := 0, 0
 	var tipSnap vcsSnapshot
+	var pendingSnaps []vcsSnapshot
+	seenBlob := map[string]bool{}
+	var allHashes []string
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -104,34 +239,34 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 		if cur == tipID {
 			tipSnap = snap
 		}
-		uploaded := map[string]bool{}
 		for _, hash := range snap.Tree {
 			if _, e := hex.DecodeString(hash); len(hash) != 64 || e != nil {
 				return tipSnap, snaps, blobs, fail(7, "invalid blob ID")
 			}
-			if uploaded[hash] {
-				continue
+			if !seenBlob[hash] {
+				seenBlob[hash] = true
+				allHashes = append(allHashes, hash)
 			}
-			// Skip uploading blobs the remote already stores (HEAD probe saves bandwidth).
+		}
+		pendingSnaps = append(pendingSnaps, snap)
+		queue = append(queue, snap.allParents()...)
+	}
+
+	// Prefer batched SLBLDL01 wire upload when pushing >= 4 unique blobs.
+	batchN, handled, berr := uploadBlobsBatch(root, projectID, h, allHashes)
+	if berr != nil {
+		return tipSnap, snaps, blobs, berr
+	}
+	if handled {
+		blobs += batchN
+	} else {
+		for _, hash := range allHashes {
 			if hc, _, herr := h.vcsDo("HEAD", h.vcsURL(projectID, "blobs/"+hash), "", nil); herr == nil && hc == 200 {
-				uploaded[hash] = true
 				continue
 			}
-			raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:]))
+			raw, err := readLocalBlobWire(root, hash)
 			if err != nil {
-				if os.IsNotExist(err) {
-					plain, perr := vcsReadBlob(root, hash)
-					if perr != nil {
-						return vcsSnapshot{}, snaps, blobs, fmt.Errorf("missing local blob %s: %w", hash, err)
-					}
-					gz, gerr := gzipBytes(plain)
-					if gerr != nil {
-						return vcsSnapshot{}, snaps, blobs, gerr
-					}
-					raw = gz
-				} else {
-					return vcsSnapshot{}, snaps, blobs, err
-				}
+				return vcsSnapshot{}, snaps, blobs, err
 			}
 			sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "blobs/"+hash), "application/octet-stream", raw)
 			if err != nil {
@@ -140,9 +275,10 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 			if sc != 204 {
 				return vcsSnapshot{}, snaps, blobs, vcsHTTPError(sc, "blob upload failed")
 			}
-			uploaded[hash] = true
 			blobs++
 		}
+	}
+	for _, snap := range pendingSnaps {
 		snapRaw, _ := json.Marshal(snap)
 		sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "snapshots/"+snap.ID), "application/json", snapRaw)
 		if err != nil {
@@ -152,7 +288,6 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 			return vcsSnapshot{}, snaps, blobs, vcsHTTPError(sc, "snapshot upload failed")
 		}
 		snaps++
-		queue = append(queue, snap.allParents()...)
 	}
 	if tipSnap.ID == "" {
 		tipSnap, _ = vcsLoadSnapshot(root, tipID)
@@ -231,6 +366,8 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 		if cur == tipID {
 			tipSnap = snap
 		}
+		seenMissing := map[string]bool{}
+		var missingHashes []string
 		for rel, hash := range snap.Tree {
 			if _, e := hex.DecodeString(hash); len(hash) != 64 || e != nil {
 				return tipSnap, snaps, blobs, fail(7, "invalid blob ID in snapshot %s", cur)
@@ -238,28 +375,40 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 			if !vcsMatchesSparse(rel, sparse) {
 				continue
 			}
-			dstBlob := filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:])
-			if vcsBlobExists(root, hash) {
+			if vcsBlobExists(root, hash) || seenMissing[hash] {
 				continue
 			}
-			bc, braw, err := h.vcsDo("GET", h.vcsURL(projectID, "blobs/"+hash), "", nil)
-			if err != nil {
-				return tipSnap, snaps, blobs, err
+			seenMissing[hash] = true
+			missingHashes = append(missingHashes, hash)
+		}
+		batchN, handled, berr := fetchBlobsBatch(root, projectID, h, missingHashes, &totalBytes, vcsMaxTransferBytes)
+		if berr != nil {
+			return tipSnap, snaps, blobs, berr
+		}
+		if handled {
+			blobs += batchN
+		} else {
+			for _, hash := range missingHashes {
+				dstBlob := filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:])
+				bc, braw, err := h.vcsDo("GET", h.vcsURL(projectID, "blobs/"+hash), "", nil)
+				if err != nil {
+					return tipSnap, snaps, blobs, err
+				}
+				if bc != 200 {
+					return tipSnap, snaps, blobs, vcsHTTPError(bc, fmt.Sprintf("blob fetch %s failed", hash[:12]))
+				}
+				if err = vcsVerifyBlobDigest(braw, hash); err != nil {
+					return tipSnap, snaps, blobs, err
+				}
+				totalBytes += int64(len(braw))
+				if totalBytes > vcsMaxTransferBytes {
+					return tipSnap, snaps, blobs, fail(7, "remote pull exceeds %d MiB transfer limit", vcsMaxTransferBytes/(1<<20))
+				}
+				if err = vcsWriteAtomic(dstBlob, braw, 0600); err != nil {
+					return tipSnap, snaps, blobs, err
+				}
+				blobs++
 			}
-			if bc != 200 {
-				return tipSnap, snaps, blobs, vcsHTTPError(bc, fmt.Sprintf("blob fetch %s failed", hash[:12]))
-			}
-			if err = vcsVerifyBlobDigest(braw, hash); err != nil {
-				return tipSnap, snaps, blobs, err
-			}
-			totalBytes += int64(len(braw))
-			if totalBytes > vcsMaxTransferBytes {
-				return tipSnap, snaps, blobs, fail(7, "remote pull exceeds %d MiB transfer limit", vcsMaxTransferBytes/(1<<20))
-			}
-			if err = vcsWriteAtomic(dstBlob, braw, 0600); err != nil {
-				return tipSnap, snaps, blobs, err
-			}
-			blobs++
 		}
 		if !cached {
 			if err = vcsWriteAtomic(dstSnap, sraw, 0600); err != nil {
