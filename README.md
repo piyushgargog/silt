@@ -8,7 +8,7 @@
 [![npm](https://img.shields.io/npm/v/siltpm?label=npm)](https://www.npmjs.com/package/siltpm)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website](https://piyushgargog.github.io/silt/) · [Quickstart](https://piyushgargog.github.io/silt/docs/) · [Interactive Labs](https://piyushgargog.github.io/silt/labs.html) · [Release notes](docs/releases/v0.1.3.md)
+[Website](https://piyushgargog.github.io/silt/) · [Quickstart](https://piyushgargog.github.io/silt/docs/) · [Interactive Labs](https://piyushgargog.github.io/silt/labs.html) · [Release notes](docs/releases/v0.1.4.md)
 
 Silt keeps tasks, dependencies, memory, snapshots, releases, and AI agent runs together in one fast offline-first tool. It runs locally on SQLite (`siltpm.db`), versions files inside `.siltpm/vcs/` with full 256-bit SHA-256 Merkle hashing, and bridges cleanly to GitHub when you want to publish a milestone.
 

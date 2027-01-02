@@ -1,6 +1,6 @@
 # Silt capability audit
 
-Scope covers the local CLI, the terminal UI, the Silt snapshot store, and the self-hosted sync API (`siltpmd`). Updated for Silt v0.1.3. "Tested" means a named regression or integration test covers the stated behavior. "Partial" identifies where a supported workflow stops.
+Scope covers the local CLI, the terminal UI, the Silt snapshot store, and the self-hosted sync API (`siltpmd`). Updated for Silt v0.1.4. "Tested" means a named regression or integration test covers the stated behavior. "Partial" identifies where a supported workflow stops.
 
 ## Verdict
 

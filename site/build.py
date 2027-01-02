@@ -50,7 +50,7 @@ labs = labs.replace("</head>", '<link rel="stylesheet" href="style.css"><script 
 template = re.sub(r'(href|src)="(?!https:)', r'\1="../', template)
 index = []
 for key, label in guides.items():
-    path = site.parent / "docs" / ("releases/v0.1.3.md" if key == "release" else key + ".md")
+    path = site.parent / "docs" / ("releases/v0.1.4.md" if key == "release" else key + ".md")
     source = path.read_text(encoding="utf8")
     shutil.copyfile(path, docs / (key + ".md"))
     md = markdown.Markdown(extensions=["fenced_code", "tables", "toc", "sane_lists"])
