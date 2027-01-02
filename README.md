@@ -19,6 +19,7 @@ Silt keeps tasks, dependencies, memory, snapshots, releases, and AI agent runs t
 ```sh
 # npm / npx
 npm install -g siltpm
+siltpm --version
 
 # pip / pipx / uv
 pipx install siltpm
@@ -37,7 +38,7 @@ scoop install siltpm
 go install github.com/piyushgargog/silt/cmd/siltpm@latest
 ```
 
-One-line script installers, the Windows `.exe` setup (`siltpm-windows-amd64-setup.exe`), and Docker instructions are in [docs/install.md](docs/install.md).
+[Troubleshoot missing npm binaries](docs/install.md#troubleshoot-a-missing-npm-binary). One-line script installers, the Windows `.exe` setup (`siltpm-windows-amd64-setup.exe`), and Docker instructions are in [docs/install.md](docs/install.md).
 
 ## Quick Start
 

@@ -77,6 +77,10 @@ async function main() {
     throw new Error(`SHA-256 mismatch for ${asset}: got ${actual}, expected ${expected}`);
   }
 
+  installArchive(archive, vendorDir, { os: osName, arch, ext, asset });
+}
+
+function installArchive(archive, vendorDir, { os: osName, arch, ext, asset }) {
   const tmpDir = fs.mkdtempSync(path.join(vendorDir, 'tmp-'));
   const archivePath = path.join(tmpDir, asset);
   try {
@@ -85,21 +89,27 @@ async function main() {
       execFileSync('powershell', [
         '-NoProfile',
         '-Command',
-        `Expand-Archive -Path '${archivePath.replace(/'/g, "''")}' -DestinationPath '${tmpDir.replace(/'/g, "''")}' -Force`,
-      ], { stdio: 'inherit' });
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+        "[System.IO.Compression.ZipFile]::ExtractToDirectory($env:SILTPM_ZIP, $env:SILTPM_STAGE)",
+      ], {
+        stdio: 'inherit',
+        env: { ...process.env, SILTPM_ZIP: archivePath, SILTPM_STAGE: tmpDir },
+      });
     } else {
       execFileSync('tar', ['-xzf', archivePath, '-C', tmpDir], { stdio: 'inherit' });
     }
     const exe = osName === 'windows' ? '.exe' : '';
     const nested = path.join(tmpDir, `siltpm-${osName}-${arch}`);
     const srcDir = fs.existsSync(path.join(nested, `siltpm${exe}`)) ? nested : tmpDir;
-    for (const bin of ['siltpm', 'siltpmd']) {
-      const src = path.join(srcDir, `${bin}${exe}`);
-      if (fs.existsSync(src)) {
-        const dst = path.join(vendorDir, `${bin}${exe}`);
-        fs.copyFileSync(src, dst);
-        if (osName !== 'windows') fs.chmodSync(dst, 0o755);
-      }
+    const binaries = ['siltpm', 'siltpmd'].map(name => name + exe);
+    for (const file of binaries) {
+      const info = fs.lstatSync(path.join(srcDir, file));
+      if (!info.isFile() || !info.size) throw new Error('Invalid release binary: ' + file);
+    }
+    for (const file of binaries) {
+      const dst = path.join(vendorDir, file);
+      fs.copyFileSync(path.join(srcDir, file), dst);
+      if (osName !== 'windows') fs.chmodSync(dst, 0o755);
     }
     console.log('SHA-256 verified and siltpm installed.');
   } finally {
@@ -107,7 +117,8 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+module.exports = { installArchive };
+if (require.main === module) main().catch((err) => {
   console.error(`siltpm install failed: ${err.message}`);
   process.exit(1);
 });

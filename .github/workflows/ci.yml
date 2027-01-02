@@ -27,6 +27,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Verify npm archive installation
+        run: node --test packaging/npm/install.test.js
+
       - name: Check formatting
         shell: bash
         run: |

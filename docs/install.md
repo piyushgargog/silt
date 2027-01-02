@@ -48,7 +48,15 @@ npm install -g siltpm
 # or run without installing:
 npx siltpm --help
 ```
-Zero-dependency Node.js wrapper that downloads the platform release binary and verifies its SHA-256 checksum on `postinstall`.
+The wrapper downloads both platform binaries and checks the archive against the release SHA-256 manifest during `postinstall`. Verify the result with `siltpm --version`.
+
+### Troubleshoot a missing npm binary
+
+If npm reports a skipped install script, review the [Silt installer](https://github.com/piyushgargog/silt/blob/v0.1.3/packaging/npm/install.js). If your npm version supports package-specific approval and your policy allows it, run `npm install -g --allow-scripts=siltpm siltpm`. Windows Setup and the release archives also work without npm. Avoid changing global script permissions.
+
+On Windows, the v0.1.3 npm package uses Windows PowerShell to expand the ZIP. If it reports an ExtractToDirectory overload error, start a clean Windows PowerShell 5.1 session from the Start menu and retry, or use Windows Setup. Verify both commands are discoverable with `Get-Command siltpm,siltpmd`. A checksum match verifies only the archive.
+
+If the registry lists a new version but the package download returns 404, retry after the registry cache refreshes or use the matching [release archive](https://github.com/piyushgargog/silt/releases/latest).
 
 ## 5. pip / pipx / uv (`packaging/pypi/`)
 

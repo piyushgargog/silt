@@ -8,8 +8,11 @@ If you have Node.js and npm, run these commands. The [installation guide](instal
 
 ```sh
 npm install -g siltpm
+siltpm --version
 siltpm --help
 ```
+
+If npm skips the binary download, follow the [installation checks](install.md#troubleshoot-a-missing-npm-binary) before continuing.
 
 ## Set up a workspace
 
