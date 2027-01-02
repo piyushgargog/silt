@@ -56,10 +56,24 @@ siltpm snap recover --yes
 siltpm snap fsck --json
 ```
 
-### E. Publish a clean milestone to GitHub
+### E. Publish a clean milestone (native or GitHub bridge)
 ```sh
+# Native Silt remote (directory or HTTPS siltpmd, no Git required)
+siltpm snap publish "Clear milestone summary" --native --remote origin --dry-run --json
+siltpm snap publish "Clear milestone summary" --native --remote origin --json
+
+# Optional GitHub bridge
 siltpm snap publish "Clear milestone summary" --dry-run --json
 siltpm snap publish "Clear milestone summary" --json
+```
+
+### E2. Native clone, attributes & pinned subprojects (no Git required)
+```sh
+siltpm snap attributes path/to/file --json
+siltpm snap clone SOURCE DEST --branch main --sparse docs/,src/ --json
+siltpm snap subproject add SOURCE vendor/lib --yes --json
+siltpm snap subproject status --json
+siltpm snap subproject update vendor/lib --yes --json
 ```
 
 ### F. Cut a verified release

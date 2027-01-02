@@ -83,6 +83,10 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 		if err := noPendingMerge(root); err != nil {
 			return err
 		}
+		rules, err := readAttributes(root)
+		if err != nil {
+			return err
+		}
 		theirs, err := vcsLoadSnapshot(root, sourceLane)
 		if err != nil {
 			return err
@@ -174,7 +178,10 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 			}
 			var bBytes []byte
 			if inB {
-				bBytes, _ = vcsReadBlob(root, bh)
+				bBytes, err = vcsReadBlob(root, bh)
+				if err != nil {
+					return err
+				}
 			}
 			oBytes, err := vcsReadBlob(root, oh)
 			if err != nil {
@@ -184,7 +191,22 @@ func vcsMergeLaneIntoCurrent(root, sourceLane, agent string) (vcsSnapshot, []str
 			if err != nil {
 				return err
 			}
+			policy := rules.policy(rel)
+			mergeMode := policy.Merge
+			for _, attrTree := range []map[string]string{baseTree, ours.Tree, theirs.Tree} {
+				if ah := attrTree[".siltpmattributes"]; ah != "" {
+					if raw, rerr := vcsReadBlob(root, ah); rerr == nil {
+						if tr, perr := parseAttributes(raw); perr == nil && tr.policy(rel).Merge == "manual" {
+							mergeMode = "manual"
+						}
+					}
+				}
+			}
+			if mergeMode == "manual" {
+				return fail(4, "manual merge required at %s, reconcile the two versions before retrying", rel)
+			}
 			merged, hasConflict := merge3Text(bBytes, oBytes, tBytes, cur, sourceLane)
+			merged = policy.normalize(merged)
 			if hasConflict {
 				conflicts = append(conflicts, rel)
 			}

@@ -209,7 +209,8 @@ func prepareCheckout(root string, target map[string]string, modes map[string]uin
 	if err := vcsInit(root); err != nil {
 		return j, err
 	}
-	current, diskModes, err := vcsDiskTree(root, true)
+	// Journal the exact working bytes and permissions for rollback.
+	current, diskModes, err := scanDisk(root, true, nil)
 	if err != nil {
 		return j, err
 	}

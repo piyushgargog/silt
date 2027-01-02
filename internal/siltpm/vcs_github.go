@@ -251,11 +251,17 @@ func (a *App) vcsPublish(p *Project, msg, remote, branch string, noAdd, dryRun b
 }
 
 func (a *App) vcsGitHubCommands(grp *cobra.Command) {
-	pub := a.projectCommand(grp, "publish MESSAGE", "Snapshot, commit, and push directly to GitHub in one command", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	pub := a.projectCommand(grp, "publish MESSAGE", "Publish a milestone to a Silt remote (--native) or the Git bridge", cobra.ExactArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		remote, _ := c.Flags().GetString("remote")
 		branch, _ := c.Flags().GetString("branch")
 		noAdd, _ := c.Flags().GetBool("no-add")
 		dryRun, _ := c.Flags().GetBool("dry-run")
+		if native, _ := c.Flags().GetBool("native"); native {
+			if noAdd || c.Flags().Changed("branch") {
+				return fail(2, "native publish uses the current lane and full snapshot")
+			}
+			return a.publishNative(p, args[0], remote, dryRun)
+		}
 		res, err := a.vcsPublish(p, args[0], remote, branch, noAdd, dryRun)
 		if err != nil {
 			return err
@@ -266,8 +272,63 @@ func (a *App) vcsGitHubCommands(grp *cobra.Command) {
 		return a.out(res, "Published %s -> %s/%s (snapshot %s)", res["git_commit"], res["remote"], res["branch"], res["snapshot"])
 	})
 	pub.Aliases = []string{"gh-push"}
-	pub.Flags().String("remote", "origin", "Git remote name (default: origin)")
+	pub.Flags().Bool("native", false, "Publish the current Silt lane to a native remote")
+	pub.Flags().String("remote", "origin", "Configured remote name")
 	pub.Flags().String("branch", "", "Target Git branch (default: current branch)")
 	pub.Flags().Bool("no-add", false, "Commit only already-staged Git changes")
 	pub.Flags().Bool("dry-run", false, "Preview changes without committing or pushing")
+}
+
+func (a *App) publishNative(p *Project, message, remote string, dry bool) error {
+	if p.Root == "" {
+		return fail(3, "link a directory first")
+	}
+	if strings.TrimSpace(message) == "" || len(message) > 1000 {
+		return fail(2, "use a nonempty milestone message up to 1000 bytes")
+	}
+	dst := vcsLoadRemotes(p.Root)[remote]
+	if dst == "" {
+		return fail(3, "configure a Silt remote with snap remote add")
+	}
+	if !strings.HasPrefix(dst, "https://") && samePath(p.Root, dst) {
+		return fail(4, "remote points to this project")
+	}
+	return vcsWithLock(p.Root, func() error {
+		if e := noPendingMerge(p.Root); e != nil {
+			return e
+		}
+		lane, e := vcsHead(p.Root)
+		if e != nil {
+			return e
+		}
+		id := vcsBranchTip(p.Root, lane)
+		var tip vcsSnapshot
+		var preloaded *vcsSnapshot
+		if id != "" {
+			tip, e = vcsLoadSnapshot(p.Root, id)
+			if e != nil {
+				return e
+			}
+			preloaded = &tip
+		}
+		tree, modes, e := vcsScanTreeWithBase(p.Root, false, preloaded)
+		if e != nil {
+			return e
+		}
+		changes := vcsCompareModes(tip.Tree, tree, tip.Modes, modes)
+		save := id == "" || len(changes.Added)+len(changes.Modified)+len(changes.Deleted) > 0
+		if dry {
+			return a.out(map[string]any{"remote": remote, "branch": lane, "snapshot": id, "changes": changes, "would_save": save, "dry_run": true}, "Preview %s -> %s (new snapshot: %t)", lane, remote, save)
+		}
+		if save {
+			if e = vcsCreateSnapshotLocked(p.Root, lane, "", "human", message, &tip); e != nil {
+				return e
+			}
+		}
+		pushed, sc, bc, e := pushLaneLocked(p, remote, dst, lane, false)
+		if e != nil {
+			return e
+		}
+		return a.out(map[string]any{"remote": remote, "branch": lane, "snapshot": pushed.ID, "saved": save, "snapshots": sc, "blobs": bc}, "Published %s -> %s (%s)", lane, remote, pushed.ID)
+	})
 }

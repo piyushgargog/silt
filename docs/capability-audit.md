@@ -40,3 +40,11 @@ Tests run with isolated temporary `SILTPM_HOME` directories. Cross-platform CI v
 | Team inbox | `TestTeamInboxFilters` | Read state stays on the device. Shared comments require project sync. |
 | Remote files | `TestVCSHTTPSRoundTrip`, `TestDeepStorageHooksAndSync` | Authenticated HTTPS and directory transfers, duplicate suppression, corrupted downloads, rejected viewer writes. No automatic transfer on snapshot save or resumable multipart transfers. |
 | Hosting | Local HTTPS fixture with SQLite | Production disk quotas, proxy timeouts, OIDC setup and sustained multi-host load require deployment testing. |
+
+## Native self-hosting checks
+
+| Area | Evidence | Remaining boundary |
+| --- | --- | --- |
+| File rules & recovery | `TestNativeMilestone`, `TestNativeRulesWarmCacheBinaryDeleteAndManualMerge`, `TestNativeSparseCloneNestedIgnoreAndCheckoutRecovery` | Root `.siltpmattributes` (`text`/`binary`, `eol=lf/crlf/keep`, `exec=on/off`, `merge=manual/text`) and nested `.siltpmignore`. Warm-cache invalidation, binary patch suppression after rule removal, `merge=manual` guard across all sides, malformed rule rejection (`exit 2`), and journaled `snap recover`. |
+| Native clone, subprojects & sandbox | `TestNativeCloneSubprojectsAndSandbox`, `TestVCSNativeHTTPSPublishRetryAndClone`, `TestVCSHTTPSPushAfterPackPrune` | Local directory & authenticated HTTPS `snap clone` (including `--sparse`), `snap publish --native` retry & stale-tip rejection (`exit 4`), HTTP push after `snap pack --verify --prune`, native `snap subproject` (`add`/`status`/`update`/`remove` with rollback swap & dirty protection), and Git-free `sandbox run` materialization/diff. Full Docker daemon execution still requires Docker. |
+| Optional bridge commands | Existing bridge tests | Pure Silt workflows run with no `git` executable on `PATH`. Explicit bridge commands (`git *`, default `snap publish`, `snap to-git`/`from-git`/`git-export`/`git-status`, `snap submodule`, `snap am`, `gh *`, `release git-tag`) remain optional. |

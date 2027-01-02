@@ -211,7 +211,7 @@ func vcsCopyObjectsDepth(srcRoot, dstRoot, srcTip string, sparse []string, maxDe
 				continue
 			}
 			dstBlob := filepath.Join(vcsDir(dstRoot), "objects", h[:2], h[2:])
-			if _, err := os.Stat(dstBlob); err == nil {
+			if vcsBlobExists(dstRoot, h) {
 				continue
 			}
 			srcBlob := filepath.Join(vcsDir(srcRoot), "objects", h[:2], h[2:])
@@ -526,7 +526,7 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 			}
 		}
 		fullMsg := fmt.Sprintf("%s\n\nSilt-Snapshot: %s (%s)", msg, snap.ID, snap.Branch)
-		if _, err := gitRead(p.Root, "commit", "-m", fullMsg); err != nil {
+		if _, err := gitExec(p.Root, 30*time.Second, "commit", "-m", fullMsg); err != nil {
 			return err
 		}
 		sha, _ := gitRead(p.Root, "rev-parse", "--short", "HEAD")
@@ -629,37 +629,10 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 		var tip vcsSnapshot
 		var sc, bc int
 		err := vcsWithLock(p.Root, func() error {
-			var err error
-			if strings.HasPrefix(remoteDir, "https://") {
-				h, cerr := configured()
-				if cerr != nil {
-					return cerr
-				}
-				h.server = strings.TrimRight(remoteDir, "/")
-				tip, sc, bc, err = vcsPushHTTP(p.Root, p.ID, branch, h, force)
-			} else {
-				if samePath(p.Root, remoteDir) {
-					return fail(4, "remote points to this project")
-				}
-				err = vcsWithLock(remoteDir, func() error {
-					tags, e := loadTags(remoteDir)
-					if e != nil {
-						return e
-					}
-					if _, ok := tags[branch]; ok {
-						return fail(4, "remote tag conflicts with lane %s", branch)
-					}
-					tip, sc, bc, e = vcsCopyStore(p.Root, remoteDir, branch, force, nil)
-					if e != nil {
-						return e
-					}
-					return vcsSetBranchTip(remoteDir, branch, tip.ID)
-				})
-			}
-			if err == nil {
-				vcsAppendOp(p.Root, vcsOp{Action: "push", Branch: branch, SnapID: tip.ID, Details: fmt.Sprintf("remote=%s snaps=%d blobs=%d", remoteName, sc, bc)})
-			}
-			return err
+			var pushErr error
+			tip, sc, bc, pushErr = pushLaneLocked(p, remoteName, remoteDir, branch, force)
+			return pushErr
+
 		})
 		if err != nil {
 			return err
@@ -887,7 +860,47 @@ func (a *App) vcsExtraCommands(root *cobra.Command, grp *cobra.Command) {
 
 	a.vcsGitBackendCommands(grp)
 	a.vcsAdvancedCommands(grp)
+	a.vcsNativeCommands(grp)
 
 	_ = bytes.Equal
 	_ = fs.ModePerm
+}
+
+func pushLaneLocked(p *Project, remoteName, remoteDir, branch string, force bool) (vcsSnapshot, int, int, error) {
+	var tip vcsSnapshot
+	var sc, bc int
+	e := func() error {
+		var err error
+		if strings.HasPrefix(remoteDir, "https://") {
+			h, cerr := configured()
+			if cerr != nil {
+				return cerr
+			}
+			h.server = strings.TrimRight(remoteDir, "/")
+			tip, sc, bc, err = vcsPushHTTP(p.Root, p.ID, branch, h, force)
+		} else {
+			if samePath(p.Root, remoteDir) {
+				return fail(4, "remote points to this project")
+			}
+			err = vcsWithLock(remoteDir, func() error {
+				tags, e := loadTags(remoteDir)
+				if e != nil {
+					return e
+				}
+				if _, ok := tags[branch]; ok {
+					return fail(4, "remote tag conflicts with lane %s", branch)
+				}
+				tip, sc, bc, e = vcsCopyStore(p.Root, remoteDir, branch, force, nil)
+				if e != nil {
+					return e
+				}
+				return vcsSetBranchTip(remoteDir, branch, tip.ID)
+			})
+		}
+		if err == nil {
+			vcsAppendOp(p.Root, vcsOp{Action: "push", Branch: branch, SnapID: tip.ID, Details: fmt.Sprintf("remote=%s snaps=%d blobs=%d", remoteName, sc, bc)})
+		}
+		return err
+	}()
+	return tip, sc, bc, e
 }

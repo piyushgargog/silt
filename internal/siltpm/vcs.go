@@ -18,6 +18,7 @@ func (a *App) vcsCommands(root *cobra.Command) {
 	a.recoveryCommand(grp)
 	a.tagCommand(grp)
 	a.historyCommands(grp)
+	a.attributeCommand(grp)
 	a.vcsToolsCommands(grp)
 
 	saveCmd := a.projectCommand(grp, "save [MESSAGE]", "Snapshot the working tree (gzip-compressed SHA-256 blobs, respects .gitignore/.siltpmignore)", cobra.MaximumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {

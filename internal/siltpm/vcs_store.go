@@ -434,7 +434,11 @@ func vcsScanTreeWithModes(root string, writeBlobs bool) (map[string]string, map[
 }
 
 func vcsScanTreeWithBase(root string, writeBlobs bool, preloaded *vcsSnapshot) (map[string]string, map[string]uint32, error) {
-	tree, modes, err := vcsDiskTree(root, writeBlobs)
+	rules, err := readAttributes(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	tree, modes, err := scanDisk(root, writeBlobs, rules)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -462,7 +466,7 @@ func vcsScanTreeWithBase(root string, writeBlobs bool, preloaded *vcsSnapshot) (
 		if haveBase {
 			for rel, h := range base.Tree {
 				// Windows does not expose the executable bit in FileMode.
-				if runtime.GOOS == "windows" && tree[rel] != "" && base.Modes[rel]&0111 != 0 && modes[rel] == 0 {
+				if runtime.GOOS == "windows" && tree[rel] != "" && base.Modes[rel]&0111 != 0 && modes[rel] == 0 && rules.policy(rel).Exec != "off" {
 					modes[rel] = base.Modes[rel]
 				}
 				if _, exists := tree[rel]; !exists && !vcsMatchesSparse(rel, prefixes) {
@@ -478,6 +482,13 @@ func vcsScanTreeWithBase(root string, writeBlobs bool, preloaded *vcsSnapshot) (
 }
 
 func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]uint32, error) {
+	rules, e := readAttributes(root)
+	if e != nil {
+		return nil, nil, e
+	}
+	return scanDisk(root, writeBlobs, rules)
+}
+func scanDisk(root string, writeBlobs bool, rules fileRules) (map[string]string, map[string]uint32, error) {
 	ig := loadVCSIgnore(root)
 	tree := map[string]string{}
 	modes := map[string]uint32{}
@@ -558,7 +569,10 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		if info.Size() > vcsMaxFileSize {
@@ -569,6 +583,16 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 			mode = uint32(perm)
 			modes[slash] = mode
 		}
+		policy := rules.policy(slash)
+		switch policy.Exec {
+		case "on":
+			mode = 0755
+			modes[slash] = mode
+		case "off":
+			mode = 0
+			delete(modes, slash)
+		}
+		mode = policy.indexMode(mode)
 		if cached, ok := oldIdx[slash]; ok && vcsIndexFresh(cached, info, mode, nowNS) && (!writeBlobs || vcsBlobExists(root, cached.Hash)) {
 			tree[slash] = cached.Hash
 			newIdx[slash] = cached
@@ -601,6 +625,10 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 		if workers == 1 {
 			for i, pf := range pending {
 				data, e := os.ReadFile(pf.full)
+				data = rules.policy(pf.slash).normalize(data)
+				if len(data) > vcsMaxFileSize {
+					e = fail(2, "normalized file too large: %s", pf.slash)
+				}
 				if e != nil {
 					return nil, nil, e
 				}
@@ -627,6 +655,10 @@ func vcsDiskTree(root string, writeBlobs bool) (map[string]string, map[string]ui
 					for i := range jobs {
 						pf := pending[i]
 						data, e := os.ReadFile(pf.full)
+						data = rules.policy(pf.slash).normalize(data)
+						if len(data) > vcsMaxFileSize {
+							e = fail(2, "normalized file too large: %s", pf.slash)
+						}
 						if e != nil {
 							results[i] = hashResult{idx: i, err: e}
 							continue

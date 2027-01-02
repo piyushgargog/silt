@@ -69,6 +69,7 @@ func vcsRunFsck(root string) (map[string]any, error) {
 		hash string
 		rel  string
 	}
+	sparse := vcsLoadSparse(root)
 	seenBlobs := map[string]bool{}
 	var blobs []blobRef
 	for _, s := range snaps {
@@ -92,6 +93,9 @@ func vcsRunFsck(root string) (map[string]any, error) {
 			}
 		}
 		for rel, h := range s.Tree {
+			if len(sparse) > 0 && !vcsMatchesSparse(rel, sparse) {
+				continue
+			}
 			if seenBlobs[h] {
 				continue
 			}

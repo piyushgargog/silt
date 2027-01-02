@@ -242,7 +242,11 @@ Requires the `gh` CLI on `PATH` (exits `6` if unavailable; mutating commands req
 | `siltpm snap sign [REF] [--ssh --key PATH]` / `verify [REF]` | Detached GPG or SSH snapshot signing and verification |
 | `siltpm snap clean [--yes]` / `mv SRC DST` / `rm PATH --yes` | Workspace cleanup and file helpers |
 | `siltpm snap format-patch FROM..TO --out-dir DIR` / `am PATCH...` | Export and apply numbered patch series |
-| `siltpm snap submodule status` / `add URL PATH --yes` / `update --yes` | Inspect, register, or update pinned submodules |
+| `siltpm snap attributes PATH` | Explain active `.siltpmattributes` rules (`text`/`binary`, `eol`, `exec`, `merge`) for a path |
+| `siltpm snap clone SOURCE [DEST] [--branch B] [--name N] [--project-id UUID] [--sparse P1,P2]` | Staged clone from a local Silt store or authenticated `https://` `siltpmd` remote (no Git required) |
+| `siltpm snap subproject add\|status\|update\|remove` | Manage native pinned Silt subprojects without `.gitmodules` or Git (dirty-checked; `--yes` on writes) |
+| `siltpm snap publish MESSAGE [--native --remote R] [--dry-run]` | Publish a milestone natively to a Silt remote (`--native`, no Git) or via the default Git bridge |
+| `siltpm snap submodule status` / `add URL PATH --yes` / `update --yes` | Inspect, register, or update optional `.gitmodules` pinned submodules |
 | `siltpm snap lfs track PATTERN` / `list` / `status` / `push --remote STORE` / `pull HASH --remote STORE` | Track and sync large binary assets by SHA-256 pointer |
 | `siltpm snap git-export [REF]` / `git-object SHA` | Export snapshots to Git objects or read loose `.git/objects` directly in Go |
 | `siltpm snap commit-graph write\|status` | Build or inspect the topological reachability cache |

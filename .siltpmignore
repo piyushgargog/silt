@@ -1,0 +1,14 @@
+/siltpm.exe
+/siltpm
+/siltpmd.exe
+/siltpmd
+/dist/
+/.siltpm/
+*.db
+*.db-shm
+*.db-wal
+*.test
+coverage.out
+.env
+__pycache__/
+*.pyc

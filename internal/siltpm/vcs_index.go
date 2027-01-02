@@ -86,6 +86,14 @@ func vcsBlobExists(root, h string) bool {
 	if len(h) != 64 {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(vcsDir(root), "objects", h[:2], h[2:]))
-	return err == nil
+	if _, err := os.Stat(filepath.Join(vcsDir(root), "objects", h[:2], h[2:])); err == nil {
+		return true
+	}
+	// After `snap pack --verify --prune`, blobs live in SLPK packs rather than loose files.
+	if ents, err := os.ReadDir(vcsPacksDir(root)); err == nil && len(ents) > 0 {
+		if _, found, perr := vcsReadPackBlob(root, h); perr == nil && found {
+			return true
+		}
+	}
+	return false
 }

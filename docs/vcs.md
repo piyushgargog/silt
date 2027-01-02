@@ -38,6 +38,19 @@ Built-in exclusions (always skipped):
 
 Additionally, Silt loads **nested `.gitignore` and `.siltpmignore`** files in every directory (scoped relative to the directory containing the file), supporting `#` comments, `!` negation, trailing `/` directory patterns, leading `/` anchored paths, and globs.
 
+## Native file rules (`.siltpmattributes`)
+
+Define per-pattern file behavior in a regular root `.siltpmattributes` file (up to 1 MiB). Inspect the active rule for any path with `siltpm snap attributes PATH`:
+
+| Option | Effect |
+| --- | --- |
+| `text` / `binary` | Controls diff/merge handling (`binary` forces `eol=keep` and `merge=manual` and suppresses binary bytes in patches even if the rule file is later removed) |
+| `eol=lf` / `eol=crlf` / `eol=keep` | Normalizes text bytes on scan; index cache keys encode the active EOL rule so rule edits immediately register as modified |
+| `exec=on` / `exec=off` | Controls normalized POSIX executable bit (`0755` / `0644`) |
+| `merge=manual` / `merge=text` | Stops overlapping 3-way merges with exit `4` when any side (disk, base, ours, or theirs) marks the path `merge=manual` |
+
+Malformed `.siltpmattributes` files fail loudly with exit `2` without stranding checkouts; `siltpm snap recover --yes` restores the journaled file bytes and rule file cleanly.
+
 ## Core workflow
 
 ```powershell
@@ -110,10 +123,14 @@ siltpm snap branch -d agent/T1
 # Bridge directly into one clean Git commit with a Silt-Snapshot trailer
 siltpm snap to-git "Implement auth flow"
 
-# One command: snapshot + auto-ignore .siltpm/ + commit + push to GitHub
+# One command: snapshot + auto-ignore .siltpm/ + commit + push to GitHub (bridge)
 siltpm snap publish "Implement auth flow"
 siltpm snap publish "Implement auth flow" --dry-run
 siltpm snap to-git "Implement auth flow" --push
+
+# Native milestone publish to a Silt directory or HTTPS remote (no Git required)
+siltpm snap publish "Implement auth flow" --native --remote origin
+siltpm snap publish "Implement auth flow" --native --remote origin --dry-run
 ```
 
 Pass `--no-add` to `siltpm snap to-git` or `siltpm snap publish` if you want to commit only already-staged Git changes. `publish` also ensures `/.siltpm/` is listed in `.gitignore` so local VCS objects never leak to GitHub.
@@ -186,16 +203,47 @@ For verified HTTPS asset transfers and ignore rules, see [team storage](team-syn
 ## Integrity & cleanup
 
 ```powershell
-siltpm snap fsck             # verify every snapshot parent link and blob SHA-256
+siltpm snap fsck             # verify snapshot hashes, parent links (honors shallow.json), and blob SHA-256 (honors sparse.json)
 siltpm snap gc --dry-run     # preview unreferenced orphan blobs (locked)
 siltpm snap gc               # delete unreferenced orphan blobs (locked)
 siltpm snap oplog            # inspect all VCS operations
 ```
 
-## Co-located workflow with Git
+## Native clone & pinned subprojects (no Git required)
+
+Clone any local directory store or authenticated `https://` `siltpmd` remote into a brand-new directory via staged checkout (refuses overwriting existing targets with exit `4`):
+
+```powershell
+siltpm snap clone D:\Backups\silt-vcs ./my-copy --name my-copy
+siltpm snap clone https://silt.example.org ./my-copy --project-id <UUID> --sparse docs/,src/
+```
+
+Manage pinned Silt subprojects without `.gitmodules` or Git (metadata lives in `.siltpm/vcs/subprojects.json` and mirrors to `pins.json`):
+
+```powershell
+siltpm snap subproject add D:\libs\core vendor/core --yes
+siltpm snap subproject status
+siltpm snap subproject update vendor/core --yes            # keeps pin; refuses dirty trees (exit 4)
+siltpm snap subproject update vendor/core --latest --yes   # advances pin to remote lane tip
+siltpm snap subproject remove vendor/core --yes
+```
+
+`siltpm sandbox run` also materializes an isolated working copy directly from the active snapshot and computes a native unified patch (never mounts `.siltpm/`, follows unsafe links, or runs host `git`).
+
+## Co-located workflow with Git (optional bridge)
 
 For public repos and team collaboration, run **Silt VCS and Git side by side**:
 
 1. Inspect alignment with `siltpm snap git-status` or import any Git commit (with POSIX modes) into Silt using `siltpm snap from-git [REF] [--task T1]`.
 2. Use `siltpm` + `siltpm snap` for tasks, agent lanes (`delegate T1 --lane`), rapid experiments, and instant undo.
 3. When a milestone is ready and tests pass, run `siltpm snap publish "Milestone message"` (or `snap to-git` / `snap patch`).
+
+### Optional bridge-only commands
+
+Pure Silt workflows work with zero `git` executable on `PATH`. The following commands remain explicitly opt-in bridges to Git or GitHub:
+
+- `siltpm git clone|fetch|pull|push|sync`, `siltpm git tag-push|tag-import`
+- `siltpm snap publish` (default without `--native`), `siltpm snap to-git`, `siltpm snap from-git`, `siltpm snap git-export`, `siltpm snap git-status`
+- `siltpm snap submodule` (`.gitmodules`-backed pins; use `siltpm snap subproject` for native pins)
+- `siltpm snap am` (applies external Git patches via `git apply`)
+- `siltpm gh *` and `siltpm release git-tag` (`gh` CLI / local Git tags)

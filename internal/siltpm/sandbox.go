@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,6 +89,126 @@ func sandboxArgs(workDir, image string, command []string) ([]string, error) {
 	return args, nil
 }
 
+// materializeSandboxCopy populates dstDir directly from a Silt snapshot without
+// invoking Git or exposing any host .siltpm/ metadata inside the container mount.
+func materializeSandboxCopy(srcRoot, dstDir string, snap vcsSnapshot) error {
+	paths := make([]string, 0, len(snap.Tree))
+	for rel := range snap.Tree {
+		paths = append(paths, rel)
+	}
+	slices.Sort(paths)
+	for _, rel := range paths {
+		if vcsShouldSkip(rel) {
+			continue
+		}
+		entry := checkoutFile{Hash: snap.Tree[rel], Mode: snap.Modes[rel]}
+		if err := checkEntry(srcRoot, rel, entry); err != nil {
+			return err
+		}
+		full := filepath.Join(dstDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			return err
+		}
+		switch entry.Mode {
+		case gitLink:
+			// Never copy host subproject contents; leave an empty placeholder directory.
+			if err := os.MkdirAll(full, 0755); err != nil {
+				return err
+			}
+		case gitSymlink:
+			data, err := vcsReadBlob(srcRoot, entry.Hash)
+			if err != nil {
+				return err
+			}
+			if err := os.Symlink(filepath.FromSlash(string(data)), full); err != nil {
+				return err
+			}
+		default:
+			data, err := vcsReadBlob(srcRoot, entry.Hash)
+			if err != nil {
+				return err
+			}
+			perm := os.FileMode(entry.Mode)
+			if perm == 0 {
+				perm = 0644
+			}
+			if err := vcsWriteAtomic(full, data, perm); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// diffSandboxCopy computes a native unified patch between the baseline snapshot
+// and the disposable sandbox directory without calling Git or mutating srcRoot.
+func diffSandboxCopy(srcRoot, cloneDir string, snap vcsSnapshot, rules fileRules) (string, error) {
+	afterTree, afterModes, err := scanDisk(cloneDir, false, rules)
+	if err != nil {
+		return "", err
+	}
+	allPaths := map[string]bool{}
+	for rel := range snap.Tree {
+		allPaths[rel] = true
+	}
+	for rel := range afterTree {
+		allPaths[rel] = true
+	}
+	paths := make([]string, 0, len(allPaths))
+	for rel := range allPaths {
+		paths = append(paths, rel)
+	}
+	slices.Sort(paths)
+	var patch strings.Builder
+	for _, rel := range paths {
+		if vcsShouldSkip(rel) {
+			continue
+		}
+		oldH, existed := snap.Tree[rel]
+		newH, exists := afterTree[rel]
+		if oldH == newH && modeKind(snap.Modes[rel]) == modeKind(afterModes[rel]) {
+			continue
+		}
+		if rules.policy(rel).Kind == "binary" {
+			patch.WriteString("Binary file changed: " + rel + "\n")
+			continue
+		}
+		var before, after []byte
+		if existed {
+			b, err := vcsReadBlob(srcRoot, oldH)
+			if err != nil {
+				return "", err
+			}
+			before = b
+		}
+		if exists {
+			full := filepath.Join(cloneDir, filepath.FromSlash(rel))
+			info, err := os.Lstat(full)
+			if err != nil {
+				return "", err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				dest, err := os.Readlink(full)
+				if err != nil {
+					return "", err
+				}
+				after = []byte(filepath.ToSlash(dest))
+			} else if info.Mode().IsRegular() {
+				if info.Size() > vcsMaxFileSize {
+					return "", fail(2, "sandbox output %q exceeds %d MiB limit", rel, vcsMaxFileSize/(1<<20))
+				}
+				b, err := os.ReadFile(full)
+				if err != nil {
+					return "", err
+				}
+				after = rules.policy(rel).normalize(b)
+			}
+		}
+		patch.WriteString(vcsFileDiff(rel, before, after, true, existed, exists, snap.Modes[rel], afterModes[rel]))
+	}
+	return patch.String(), nil
+}
+
 func (a *App) sandboxCommands(root *cobra.Command) {
 	grp := &cobra.Command{Use: "sandbox", Short: "Inspect isolated Docker sandbox readiness"}
 	root.AddCommand(grp)
@@ -103,27 +224,47 @@ func (a *App) sandboxCommands(root *cobra.Command) {
 			return a.out(st, "Docker sandbox ready (server %s)", st.Version)
 		},
 	})
-	runCmd := a.projectCommand(grp, "run --image IMAGE -- CMD [ARGS...]", "Run a command in a disposable clean Git copy inside Docker", cobra.MinimumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
+	runCmd := a.projectCommand(grp, "run --image IMAGE -- CMD [ARGS...]", "Run a command in a disposable clean snapshot copy inside Docker", cobra.MinimumNArgs(1), func(p *Project, c *cobra.Command, args []string) error {
 		image, _ := c.Flags().GetString("image")
 		if _, err := checkDocker(c.Context()); err != nil {
 			return err
 		}
 		if p.Root == "" {
-			return fmt.Errorf("link a Git directory first")
+			return fail(3, "link a project directory first")
 		}
-		status, err := gitRead(p.Root, "status", "--porcelain")
+		if err := noPendingMerge(p.Root); err != nil {
+			return err
+		}
+		lane, err := vcsHead(p.Root)
 		if err != nil {
 			return err
 		}
-		if status != "" {
-			return fail(4, "working tree has uncommitted changes; refusing to create sandbox copy")
+		tipID := vcsBranchTip(p.Root, lane)
+		if tipID == "" {
+			return fail(4, "lane %q has no snapshots yet; save a snapshot before running sandbox", lane)
+		}
+		snap, err := vcsLoadSnapshot(p.Root, tipID)
+		if err != nil {
+			return err
+		}
+		rules, err := readAttributes(p.Root)
+		if err != nil {
+			return err
+		}
+		curTree, curModes, err := vcsScanTreeWithBase(p.Root, false, &snap)
+		if err != nil {
+			return err
+		}
+		d := vcsCompareModes(snap.Tree, curTree, snap.Modes, curModes)
+		if len(d.Added)+len(d.Modified)+len(d.Deleted) > 0 {
+			return fail(4, "working tree has unsaved changes; refusing to create sandbox copy")
 		}
 		cloneDir, err := os.MkdirTemp("", "siltpm-sandbox-*")
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(cloneDir)
-		if _, err = gitRead(p.Root, "clone", "--local", "--no-hardlinks", p.Root, cloneDir); err != nil {
+		if err = materializeSandboxCopy(p.Root, cloneDir, snap); err != nil {
 			return err
 		}
 		dockerArgs, err := sandboxArgs(cloneDir, image, args)
@@ -141,12 +282,16 @@ func (a *App) sandboxCommands(root *cobra.Command) {
 		cmd.Stdout = &out
 		cmd.Stderr = &diag
 		runErr := cmd.Run()
-		diff, _ := gitRead(cloneDir, "diff")
+		diff, diffErr := diffSandboxCopy(p.Root, cloneDir, snap, rules)
+		if diffErr != nil && runErr == nil {
+			return diffErr
+		}
 		result := map[string]any{
-			"exit_ok": runErr == nil,
-			"stdout":  out.String(),
-			"stderr":  diag.String(),
-			"patch":   diff,
+			"exit_ok":  runErr == nil,
+			"snapshot": snap.ID,
+			"stdout":   out.String(),
+			"stderr":   diag.String(),
+			"patch":    diff,
 		}
 		if runErr != nil {
 			return fail(7, "sandbox command failed: %v\n%s", runErr, diag.String())

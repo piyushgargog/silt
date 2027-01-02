@@ -66,7 +66,28 @@ func vcsBuildPatch(root string, fromTree, toTree map[string]string, fromModes, t
 	paths = append(paths, d.Deleted...)
 	slices.Sort(paths)
 	var patch strings.Builder
+	loadRules := func(tree map[string]string) fileRules {
+		h := tree[".siltpmattributes"]
+		if h == "" {
+			return nil
+		}
+		raw, e := vcsReadBlob(root, h)
+		if e != nil {
+			return nil
+		}
+		r, e := parseAttributes(raw)
+		if e != nil {
+			return nil
+		}
+		return r
+	}
+	fromRules := loadRules(fromTree)
+	toRules := loadRules(toTree)
 	for _, rel := range paths {
+		if fromRules.policy(rel).Kind == "binary" || toRules.policy(rel).Kind == "binary" {
+			patch.WriteString("Binary file changed: " + rel + "\n")
+			continue
+		}
 		var before, after []byte
 		if h, ok := fromTree[rel]; ok {
 			b, err := vcsReadBlob(root, h)

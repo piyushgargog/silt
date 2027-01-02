@@ -38,6 +38,16 @@ func (h endpoint) vcsDo(method, fullURL, contentType string, body []byte) (int, 
 	return res.StatusCode, data, err
 }
 
+func vcsHTTPError(status int, action string) error {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fail(5, "%s (%d)", action, status)
+	}
+	if status == http.StatusConflict || status == http.StatusPreconditionFailed {
+		return fail(4, "%s (%d)", action, status)
+	}
+	return fail(6, "%s (%d)", action, status)
+}
+
 func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSnapshot, int, int, error) {
 	tipID := vcsBranchTip(root, branch)
 	if tipID == "" {
@@ -55,7 +65,7 @@ func vcsPushHTTP(root, projectID, branch string, h endpoint, force bool) (vcsSna
 		_ = json.Unmarshal(data, &r)
 		remoteTip = r.SnapID
 	} else if code != 404 {
-		return vcsSnapshot{}, 0, 0, fail(5, "remote ref check failed (%d)", code)
+		return vcsSnapshot{}, 0, 0, vcsHTTPError(code, "remote ref check failed")
 	}
 	if remoteTip != "" && remoteTip != tipID && !force && !vcsIsAncestor(root, remoteTip, tipID) {
 		return vcsSnapshot{}, 0, 0, fail(4, "non-fast-forward remote ref %s=%s; pull first or pass --force", branch, remoteTip)
@@ -109,14 +119,26 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 			}
 			raw, err := os.ReadFile(filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:]))
 			if err != nil {
-				return vcsSnapshot{}, snaps, blobs, err
+				if os.IsNotExist(err) {
+					plain, perr := vcsReadBlob(root, hash)
+					if perr != nil {
+						return vcsSnapshot{}, snaps, blobs, fmt.Errorf("missing local blob %s: %w", hash, err)
+					}
+					gz, gerr := gzipBytes(plain)
+					if gerr != nil {
+						return vcsSnapshot{}, snaps, blobs, gerr
+					}
+					raw = gz
+				} else {
+					return vcsSnapshot{}, snaps, blobs, err
+				}
 			}
 			sc, _, err := h.vcsDo("PUT", h.vcsURL(projectID, "blobs/"+hash), "application/octet-stream", raw)
 			if err != nil {
 				return vcsSnapshot{}, snaps, blobs, err
 			}
 			if sc != 204 {
-				return vcsSnapshot{}, snaps, blobs, fail(5, "blob upload failed (%d)", sc)
+				return vcsSnapshot{}, snaps, blobs, vcsHTTPError(sc, "blob upload failed")
 			}
 			uploaded[hash] = true
 			blobs++
@@ -127,7 +149,7 @@ func uploadHistory(root, projectID string, h endpoint, tipID, remoteTip string) 
 			return vcsSnapshot{}, snaps, blobs, err
 		}
 		if sc != 204 {
-			return vcsSnapshot{}, snaps, blobs, fail(5, "snapshot upload failed (%d)", sc)
+			return vcsSnapshot{}, snaps, blobs, vcsHTTPError(sc, "snapshot upload failed")
 		}
 		snaps++
 		queue = append(queue, snap.allParents()...)
@@ -150,7 +172,7 @@ func vcsPullHTTP(root, projectID, branch string, h endpoint, force bool, sparse 
 		return vcsSnapshot{}, 0, 0, fail(3, "remote lane %q not found", branch)
 	}
 	if code != 200 {
-		return vcsSnapshot{}, 0, 0, fail(5, "remote ref fetch failed (%d)", code)
+		return vcsSnapshot{}, 0, 0, vcsHTTPError(code, "remote ref fetch failed")
 	}
 	var ref struct {
 		SnapID string `json:"snap_id"`
@@ -198,7 +220,7 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 				return tipSnap, snaps, blobs, e
 			}
 			if sc != 200 {
-				return tipSnap, snaps, blobs, fail(5, "snapshot fetch %s failed (%d)", cur, sc)
+				return tipSnap, snaps, blobs, vcsHTTPError(sc, fmt.Sprintf("snapshot fetch %s failed", cur))
 			}
 			sraw = raw
 			snap = vcsSnapshot{}
@@ -217,7 +239,7 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 				continue
 			}
 			dstBlob := filepath.Join(vcsDir(root), "objects", hash[:2], hash[2:])
-			if _, err := os.Stat(dstBlob); err == nil {
+			if vcsBlobExists(root, hash) {
 				continue
 			}
 			bc, braw, err := h.vcsDo("GET", h.vcsURL(projectID, "blobs/"+hash), "", nil)
@@ -225,7 +247,7 @@ func fetchHistory(root, projectID string, h endpoint, tipID string, sparse []str
 				return tipSnap, snaps, blobs, err
 			}
 			if bc != 200 {
-				return tipSnap, snaps, blobs, fail(5, "blob fetch %s failed (%d)", hash[:12], bc)
+				return tipSnap, snaps, blobs, vcsHTTPError(bc, fmt.Sprintf("blob fetch %s failed", hash[:12]))
 			}
 			if err = vcsVerifyBlobDigest(braw, hash); err != nil {
 				return tipSnap, snaps, blobs, err
