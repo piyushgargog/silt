@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Silt — Local-first project manager &amp; snapshot VCS</title>
+  <meta name="description" content="Silt (siltpm) is a single-binary, local-first terminal project manager with a built-in SHA-256 snapshot VCS, delta+solid packs, sprints, GitHub/CI bridge, and MCP.">
+  <meta property="og:title" content="Silt — Local-first project manager &amp; snapshot VCS">
+  <meta property="og:description" content="Sessions end. Context stays. Tasks, memory, snapshots, releases, and AI agent lanes in one fast binary.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://piyushgargog.github.io/silt/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23111315'/%3E%3Cpath d='M7 10h18M7 16h13M7 22h9' stroke='%23d48c46' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="brand" href="#top" aria-label="Silt home">
+        <svg class="logo" width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="6" fill="currentColor" opacity="0.08"/>
+          <path d="M7 10h18M7 16h13M7 22h9" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        <span>silt</span>
+      </a>
+      <nav aria-label="Primary">
+        <a href="#install">Install</a>
+        <a href="#features">Features</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#agents">Agents</a>
+        <a href="https://github.com/piyushgargog/silt" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap">
+        <p class="eyebrow">
+          <a href="https://github.com/piyushgargog/silt/releases/tag/v0.1.2" rel="noopener">v0.1.2 released</a>
+          <span aria-hidden="true">·</span>
+          <span>MIT license</span>
+          <span aria-hidden="true">·</span>
+          <span>CLI: <code>siltpm</code></span>
+        </p>
+        <h1>Sessions end.<br>Context stays.</h1>
+        <p class="lead">
+          A local-first terminal project manager with a built-in SHA-256 snapshot VCS,
+          delta+solid pack storage, GitHub/CI workflows, sprints, and multi-agent lanes
+          in one single binary.
+        </p>
+
+        <div class="install-box" id="install">
+          <div class="tabs" data-tabs>
+            <div class="tablist" role="tablist" aria-label="Install method">
+              <button type="button" role="tab" id="tab-npm" aria-selected="true">npm</button>
+              <button type="button" role="tab" id="tab-pip" aria-selected="false" tabindex="-1">pip / pipx</button>
+              <button type="button" role="tab" id="tab-brew" aria-selected="false" tabindex="-1">Homebrew</button>
+              <button type="button" role="tab" id="tab-scoop" aria-selected="false" tabindex="-1">Scoop</button>
+              <button type="button" role="tab" id="tab-sh" aria-selected="false" tabindex="-1">curl</button>
+              <button type="button" role="tab" id="tab-ps" aria-selected="false" tabindex="-1">PowerShell</button>
+              <button type="button" role="tab" id="tab-go" aria-selected="false" tabindex="-1">Go</button>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-npm" tabindex="0">
+              <div class="code-row copyable">
+                <pre><code id="cmd-npm">npm install -g siltpm</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-npm" aria-label="Copy npm install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-pip" hidden="until-found">
+              <div class="code-row copyable">
+                <pre><code id="cmd-pip">pipx install siltpm</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-pip" aria-label="Copy pipx install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-brew" hidden="until-found">
+              <div class="code-row copyable">
+                <pre><code id="cmd-brew">brew install piyushgargog/tap/siltpm</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-brew" aria-label="Copy Homebrew install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-scoop" hidden="until-found">
+              <div class="code-row copyable">
+                <pre><code id="cmd-scoop">scoop bucket add siltpm https://github.com/piyushgargog/scoop-bucket
+scoop install siltpm</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-scoop" aria-label="Copy Scoop install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-sh" hidden="until-found">
+              <div class="code-row copyable">
+                <pre><code id="cmd-sh">curl -fsSL https://piyushgargog.github.io/silt/install.sh | sh</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-sh" aria-label="Copy curl install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-ps" hidden="until-found">
+              <div class="code-row copyable">
+                <pre><code id="cmd-ps">irm https://piyushgargog.github.io/silt/install.ps1 | iex</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-ps" aria-label="Copy PowerShell install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+
+            <div class="panel-wrap" role="tabpanel" aria-labelledby="tab-go" hidden="until-found">
+              <div class="code-row copyable">
+                <pre><code id="cmd-go">go install github.com/piyushgargog/silt/cmd/siltpm@latest</code></pre>
+                <span class="copy">
+                  <button type="button" class="copy-button" command="--copy" commandfor="cmd-go" aria-label="Copy go install command">
+                    <span class="icon" aria-hidden="true"></span>
+                  </button>
+                  <span class="tip" role="status"></span>
+                </span>
+              </div>
+            </div>
+          </div>
+          <p class="install-note">
+            Binaries are named <code>siltpm</code> (CLI) and <code>siltpmd</code> (optional team sync server).
+            Winget submission is pending upstream review (<a href="https://github.com/microsoft/winget-pkgs/pull/524709" rel="noopener">#524709</a>).
+          </p>
+        </div>
+
+        <div class="hero-actions">
+          <a class="btn primary" href="https://github.com/piyushgargog/silt/releases/latest" rel="noopener">Download binaries</a>
+          <a class="btn" href="https://github.com/piyushgargog/silt/blob/main/docs/commands.md" rel="noopener">Read docs</a>
+          <a class="btn" href="AGENTS.md">AGENTS.md</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="wrap">
+        <h2 class="section-label">Quick start</h2>
+        <div class="terminal copyable">
+          <pre><code id="cmd-start">siltpm init my-app
+siltpm add "Build auth middleware" --priority high --assignee @piyush --hours 6
+siltpm add "Add integration tests" --after T1 --milestone
+
+siltpm snap save "baseline auth" --task T1
+siltpm snap branch agent/T1
+siltpm board
+siltpm done T1
+siltpm snap publish "Implement auth middleware"</code></pre>
+          <span class="copy">
+            <button type="button" class="copy-button" command="--copy" commandfor="cmd-start" aria-label="Copy quick start commands">
+              <span class="icon" aria-hidden="true"></span>
+            </button>
+            <span class="tip" role="status"></span>
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="wrap">
+        <h2>Everything stays local until you publish.</h2>
+        <p class="section-intro">
+          No cloud signup required. SQLite holds tasks, memory, sprints, and docs;
+          <code>.siltpm/vcs/</code> versions your files with immutable 256-bit SHA-256 digests.
+        </p>
+        <div class="grid">
+          <article class="card">
+            <h3>Tasks, sprints &amp; memory</h3>
+            <p>Nested weighted tasks, cycle-checked dependencies, op-log rollback, sprints with ideal burndown and velocity, custom fields, workflows, attachments, Markdown docs, and token-budgeted <code>context</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Zero-staging snapshot VCS</h3>
+            <p>Full 64-hex SHA-256 Merkle hashing, lanes, worktrees with store routing, 3-way merge, <code>amend</code>/<code>squash</code> auto-rebase, <code>rebase-i</code>, <code>renames</code>, <code>blame-follow</code>, <code>bisect run</code>, and parallel <code>fsck</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Delta + solid pack storage</h3>
+            <p><code>SLPK3</code>/<code>SLIX3</code> packs combine rolling chunk deltas with extension-grouped solid zlib blocks and a compact binary index. Skips packing automatically when loose objects are already smaller.</p>
+          </article>
+          <article class="card">
+            <h3>GitHub &amp; CI bridge</h3>
+            <p>One-command <code>snap publish</code> (auto-closes linked <code>gh:#N</code> tasks), <code>siltpm gh</code> for PRs, reviews, merges, issues, and failing CI logs, plus HMAC-SHA256 verified webhooks.</p>
+          </article>
+          <article class="card">
+            <h3>Built for safety</h3>
+            <p>Loud rejection on files over 50 MiB, external SHA-256 pinned hook trust in <code>SILTPM_HOME</code>, cumulative transfer caps, auth enforced on non-loopback <code>serve</code> binds, and <code>--yes</code> guards on destructive actions.</p>
+          </article>
+          <article class="card">
+            <h3>Optional team sync</h3>
+            <p>Self-host <code>siltpmd</code> with PostgreSQL 17, OIDC/RBAC, SSE live watch, shared task leases, streaming SHA-256 VCS uploads, sparse pulls, and server-side diffs without downloading blobs.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="benchmarks">
+      <div class="wrap">
+        <h2>Measured on real repositories.</h2>
+        <p class="section-intro">
+          Isolated Windows clones, stripped release binary (<code>16.2 MB</code> <code>siltpm.exe</code>), best of 3 runs.
+        </p>
+        <div class="stat-row">
+          <div class="stat">
+            <div class="stat-value">13 / 13</div>
+            <div class="stat-label">faster <code>snap status</code> across <code>ekido-ai</code> repos (15.7–41.2 ms vs git 35.3–45.2 ms)</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">-4.4%</div>
+            <div class="stat-label">smaller total storage across 13 repos (16,957.6 KB vs <code>.git</code> 17,733.8 KB)</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">200 / 200</div>
+            <div class="stat-label">end-to-end checks passed on <code>vyana</code> (827 files) + <code>ekido-ai</code> (2,325 files)</div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Repository</th>
+                <th class="num">Files</th>
+                <th class="num">Silt status</th>
+                <th class="num">Git status</th>
+                <th class="num">Silt SLPK3</th>
+                <th class="num">.git</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>ekido-core</td><td class="num">588</td><td class="num">41.2 ms</td><td class="num">45.2 ms</td><td class="num">2,732.7 KB</td><td class="num">2,857.0 KB</td></tr>
+              <tr><td>ekido-internal</td><td class="num">526</td><td class="num">24.3 ms</td><td class="num">40.4 ms</td><td class="num">9,925.1 KB</td><td class="num">10,031.7 KB</td></tr>
+              <tr><td>ekido-web</td><td class="num">363</td><td class="num">29.5 ms</td><td class="num">42.5 ms</td><td class="num">1,371.6 KB</td><td class="num">1,473.9 KB</td></tr>
+              <tr><td>ekido-infra</td><td class="num">143</td><td class="num">18.1 ms</td><td class="num">37.0 ms</td><td class="num">214.9 KB</td><td class="num">280.1 KB</td></tr>
+              <tr><td>ekido-devices</td><td class="num">126</td><td class="num">21.7 ms</td><td class="num">40.2 ms</td><td class="num">1,126.3 KB</td><td class="num">1,168.5 KB</td></tr>
+              <tr><td>tasuki</td><td class="num">100</td><td class="num">17.7 ms</td><td class="num">37.9 ms</td><td class="num">633.9 KB</td><td class="num">665.6 KB</td></tr>
+              <tr><td>vyana (monorepo)</td><td class="num">827</td><td class="num">49.9 ms</td><td class="num">48.2 ms</td><td class="num">3,277.1 KB</td><td class="num">3,260.5 KB</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="agents">
+      <div class="wrap">
+        <h2>Native contract for AI agents.</h2>
+        <p class="section-intro">
+          Every command supports <code>--json</code> (one versioned <code>schema: 1</code> envelope) and deterministic
+          exit codes (<code>0</code> ok, <code>2</code> invalid, <code>3</code> missing, <code>4</code> conflict/dirty,
+          <code>5</code> needs <code>--yes</code>, <code>6</code> unavailable, <code>7</code> check/integrity failure).
+        </p>
+        <div class="links-grid">
+          <a class="link-card" href="AGENTS.md">
+            <strong>AGENTS.md</strong>
+            <span>Operating contract, exit codes, and command decision table</span>
+          </a>
+          <a class="link-card" href="llms.txt">
+            <strong>llms.txt</strong>
+            <span>Concise index of docs and Go source packages</span>
+          </a>
+          <a class="link-card" href="skills/siltpm/SKILL.md">
+            <strong>SKILL.md</strong>
+            <span>Attachable agent skill for Claude Code, Codex, AGY, and Cursor</span>
+          </a>
+          <a class="link-card" href="https://github.com/piyushgargog/silt/blob/main/docs/agents-and-mcp.md" rel="noopener">
+            <strong>Agents &amp; MCP guide</strong>
+            <span>Delegation lanes, autonomy policy, Docker sandbox, and MCP stdio</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <span>Silt (<code>siltpm</code>) · MIT License</span>
+      <span>
+        <a href="https://github.com/piyushgargog/silt" rel="noopener">Source</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/piyushgargog/silt/releases" rel="noopener">Releases</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/piyushgargog/silt/blob/main/docs/commands.md" rel="noopener">Docs</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/piyushgargog/silt/blob/main/SECURITY.md" rel="noopener">Security</a>
+      </span>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
